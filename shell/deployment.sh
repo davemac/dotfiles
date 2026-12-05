@@ -8,16 +8,14 @@
 # ============================================================================
 #
 # Initial Deployment Functions:
-# • firstdeploy                - Complete initial site deployment to staging server
+# • stageup [--dry-run] [--copy-only] [--user NAME] - Create a staging site on Keith and copy the local site to it
 #   Features:
-#   - Prompts for staging URL fragment and database credentials
-#   - Exports local database and transfers to staging
-#   - Downloads WordPress core to staging server
-#   - Creates wp-config.php with staging-specific settings
-#   - Imports database and performs URL replacement
-#   - Syncs theme files, mu-plugins, and plugins
-#   - Configures staging-specific plugin states
-#   - Sets proper file permissions (755/644)
+#   - Runs the keith-newsite dry run, asks for confirmation, then creates the account, database,
+#     SSH alias and WordPress install (DNS is covered by the *.dmctest.com.au wildcard)
+#   - Adds @stage to wp-cli.yml, copies the database (URLs rewritten) and wp-content including uploads
+#   - Applies staging settings, removes dev plugins, discourages search engines, prints the link
+#   - --copy-only finishes a run that stopped after the account was created
+#   - Afterwards, pushstage updates the staging database
 #
 # • firstdeploy-prod           - Complete initial site deployment to production server
 #   Features:
@@ -55,66 +53,6 @@
 # • Expects rsync-exclude.txt file for file exclusion patterns
 #
 # ============================================================================
-
-# For initial site deployment to staging server
-firstdeploy() {
-   current=${PWD##*/}
-   cd ~/Sites/"$current" || return
-
-   echo "Staging url fragment (eg staging-subdomain):"
-   read surl
-   echo "Staging database name:"
-   read dbname
-   echo "Staging database user:"
-   read dbuser
-   echo "Staging database password:"
-   read -rs dbpass
-   echo
-
-   # Validate SSH alias exists
-   if ! grep -q "^Host ${current}-s$" ~/.ssh/config; then
-       echo "Error: SSH alias '${current}-s' not found in ~/.ssh/config"
-       return 1
-   fi
-
-   load_dotfiles_config 2>/dev/null || true
-   local staging_domain="${STAGING_DOMAIN:-dmctest.com.au}"
-
-   wp db export "${current}.sql"
-   rsync "${current}.sql" "${current}-s":~/
-
-   wp @stage core download --path=www --skip-content
-
-   wp @stage config create --dbname="$dbname" --dbuser="$dbuser" --dbpass="$dbpass" --skip-check --extra-php <<PHP
-   define( 'WP_DEBUG', false );
-   define('SAVEQUERIES', false);
-   define( 'DISALLOW_FILE_EDIT', true );
-   define( 'WP_POST_REVISIONS', 5 );
-   define( 'JETPACK_STAGING_MODE', true);
-   define( 'WP_ENVIRONMENT_TYPE', 'staging' );
-   define( 'ACF_PRO_LICENSE', getenv('WP_ACF_PRO_LICENSE') );
-   define( 'GOOGLE_API_KEY', getenv('WP_GOOGLE_API_KEY') );
-PHP
-
-   wp @stage db import "${current}.sql"
-   wp @stage search-replace "${current}.localhost" "${surl}.${staging_domain}" --all-tables --precise
-
-   # Create wp-content directory if it doesn't exist
-   ssh "${current}-s" "mkdir -p ~/www/wp-content"
-
-   # Rsync theme and mu-plugins, including vendor directories
-   rsync -avzW --progress --exclude-from "rsync-exclude.txt" wp-content/themes/ "${current}-s":~/www/wp-content/themes/
-   rsync -avzW --progress --exclude-from "rsync-exclude.txt" wp-content/mu-plugins/ "${current}-s":~/www/wp-content/mu-plugins/
-   rsync -avzW --progress --exclude-from "rsync-exclude.txt" wp-content/plugins/ "${current}-s":~/www/wp-content/plugins/
-   rsync -avzW --progress wp-content/uploads/ "${current}-s":~/www/wp-content/uploads/
-
-   wp @stage plugin deactivate ${STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
-   wp @stage plugin delete ${STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
-   wp @stage option update blog_public 0
-   wp @stage rewrite flush
-
-   ssh "${current}-s" "cd ~/www/wp-content && find . -type d -exec chmod 755 {} \; && find . -type f -exec chmod 644 {} \;"
-}
 
 # For initial site deployment to production server
 firstdeploy-prod() {
@@ -156,9 +94,215 @@ PHP
    rsync --exclude-from "rsync-exclude.txt" wp-content "${current}-l":~/www
 
    load_dotfiles_config 2>/dev/null || true
-   wp @prod plugin deactivate ${STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
-   wp @prod plugin delete ${STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
+   # Remove the local dev tools only. STAGING_PLUGINS_DELETE is not used here: it includes wp-seopress,
+   # which live sites need.
+   wp @prod plugin deactivate ${=DEV_PLUGINS_ACTIVATE:-query-monitor acf-theme-code-pro} 2>/dev/null
+   wp @prod plugin delete ${=DEV_PLUGINS_ACTIVATE:-query-monitor acf-theme-code-pro} 2>/dev/null
    wp @prod rewrite flush
+}
+
+# Creates a staging site on Keith for the current local site and copies the site to it.
+#
+# Usage, from ~/Sites/<site> or its theme folder:
+#   stageup                  # Dry run of the Keith account, confirm, create, copy, print the link
+#   stageup --dry-run        # Checks and plan only; nothing is created or copied
+#   stageup --user <name>    # Keith username when the folder name is not 3-16 lowercase letters/digits
+#   stageup --copy-only      # Staging account already exists (an earlier run stopped part way): copy only
+#
+# The Keith username is the site folder name, or <site>stg when the live site (<site>-l) is on Keith,
+# because the live account already owns the bare name. The address is always <site>.dmctest.com.au.
+#
+# DNS needs no step: *.dmctest.com.au is a proxied wildcard pointing at Keith (added 5 December 2026).
+# The Keith account, database, PHP, SSH key, ~/.ssh/config alias and WordPress install come from the
+# keith-newsite skill script, which also writes wp-config.php, so no credentials are asked for here.
+# After this, `pushstage` updates the staging database as before.
+stageup() {
+   local dry_run=0 copy_only=0 user=""
+   local usage="Usage: stageup [--dry-run] [--copy-only] [--user <keith-username>]"
+   while (( $# )); do
+       case $1 in
+           --dry-run) dry_run=1 ;;
+           --copy-only) copy_only=1 ;;
+           --user)
+               if (( $# < 2 )) || [[ $2 == -* ]]; then
+                   echo "Error: --user needs a name. $usage"
+                   return 1
+               fi
+               shift; user=$1 ;;
+           -h|--help) echo "$usage"; return 0 ;;
+           *) echo "Unknown option: $1"; return 1 ;;
+       esac
+       shift
+   done
+
+   # Work from the site root, even when started in the theme folder.
+   local site=${${PWD%%/wp-content*}##*/}
+   cd ~/Sites/"$site" || return 1
+   if [[ ! -f wp-config.php ]]; then
+       echo "Error: no wp-config.php in ~/Sites/$site."
+       return 1
+   fi
+
+   load_dotfiles_config 2>/dev/null || true
+   # Live sites on Keith already own the bare site name as their username, so staging takes <site>stg.
+   local keith_ip=170.249.199.210
+   if [[ -z $user ]]; then
+       user=$site
+       [[ $(ssh -G "${site}-l" 2>/dev/null | awk '$1 == "hostname" { print $2 }') == "$keith_ip" ]] && user="${site}stg"
+   fi
+   local alias="${site}-s"
+   local domain="${site}.${STAGING_DOMAIN:-dmctest.com.au}"
+   local newsite=~/.claude/skills/keith-newsite/scripts/keith-newsite.zsh
+
+   # Finish an earlier run that created the account but stopped before or during the copy.
+   if (( copy_only )); then
+       if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') == "$alias" ]]; then
+           echo "Error: '$alias' is not in ~/.ssh/config, so there is no staging account to copy to. Run stageup without --copy-only."
+           return 1
+       fi
+       _stage_check_wpcli_alias "$alias" || return 1
+       if (( dry_run )); then
+           echo "Would copy $site to https://$domain ($alias). Dry run only: nothing was copied."
+           return 0
+       fi
+       if ! read -q "?Copy $site to https://$domain, replacing its database? [y/N] "; then
+           echo
+           echo "Stopped. Nothing was copied."
+           return 1
+       fi
+       echo
+       _stage_write_wpcli_alias "$alias"
+       _stage_copy "$site" "$alias" "$domain" || return 1
+       echo
+       echo "Staging is ready: https://$domain"
+       return 0
+   fi
+
+   if [[ ! $user =~ '^[a-z][a-z0-9]{2,15}$' ]]; then
+       echo "Error: Keith username '$user' must be 3-16 lowercase letters or digits, starting with a letter."
+       echo "Pass a shorter one with: stageup --user <name>"
+       return 1
+   fi
+
+   if [[ ! -x $newsite ]]; then
+       echo "Error: keith-newsite script not found at $newsite."
+       return 1
+   fi
+   if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') != "$alias" ]]; then
+       echo "Staging already exists: '$alias' is in ~/.ssh/config. Use pushstage to update the database,"
+       echo "or stageup --copy-only if an earlier stageup stopped before copying the site."
+       return 1
+   fi
+   _stage_check_wpcli_alias "$alias" || return 1
+
+   if (( dry_run )); then
+       "$newsite" --dry-run --alias "$alias" "$user" "$domain" || return 1
+       echo
+       echo "Then, on https://$domain:"
+       echo "  1. Add @stage ($alias, path www) to wp-cli.yml if missing."
+       echo "  2. Export the local database, import it on staging, replace ${site}.localhost with $domain."
+       echo "  3. Copy themes, mu-plugins, plugins and uploads."
+       echo "  4. Staging settings, remove dev plugins (${STAGING_PLUGINS_DELETE}), discourage search engines, flush permalinks, fix permissions."
+       echo "Dry run only: nothing was created or copied."
+       return 0
+   fi
+
+   "$newsite" --dry-run --alias "$alias" "$user" "$domain" || return 1
+   echo
+   if ! read -q "?Create $domain on Keith and copy $site to it? [y/N] "; then
+       echo
+       echo "Stopped. Nothing was created."
+       return 1
+   fi
+   echo
+
+   if ! "$newsite" --alias "$alias" "$user" "$domain"; then
+       echo "keith-newsite stopped. If the account was created, finish with: stageup --copy-only"
+       return 1
+   fi
+   _stage_write_wpcli_alias "$alias"
+   if ! _stage_copy "$site" "$alias" "$domain"; then
+       echo "The copy stopped. Fix the error above, then run: stageup --copy-only"
+       return 1
+   fi
+
+   echo
+   echo "Staging is ready: https://$domain"
+   echo "Update it later with: pushstage"
+}
+
+# Stops when wp-cli.yml already has an @stage alias pointing somewhere other than the given SSH alias.
+_stage_check_wpcli_alias() {
+   local alias=$1 current
+   [[ -f wp-cli.yml ]] || return 0
+   current=$(awk '/^@stage:/ { s = 1; next } s && /^[^ ]/ { s = 0 } s && $1 == "ssh:" { v = $2; gsub(/["\047]/, "", v); sub(/^[^@]*@/, "", v); print v; exit }' wp-cli.yml)
+   if [[ -n $current && $current != "$alias" ]]; then
+       echo "Error: wp-cli.yml already points @stage at '$current', not '$alias'. Fix it before running stageup."
+       return 1
+   fi
+}
+
+# Adds the @stage block to wp-cli.yml when it is missing.
+_stage_write_wpcli_alias() {
+   local alias=$1
+   grep -q '^@stage:' wp-cli.yml 2>/dev/null && return 0
+   printf '\n@stage:\n    ssh: %s\n    path: www\n' "$alias" >> wp-cli.yml
+   echo "Added @stage to wp-cli.yml."
+}
+
+# Copies the local site to its @stage site and applies the staging settings. Run from the site root.
+# Arguments: site folder name, SSH alias, staging host name.
+_stage_copy() {
+   local site=$1 alias=$2 host=$3
+   local tmp dir
+   local code_excludes=(--exclude node_modules --exclude .git --exclude .DS_Store)
+   [[ -f rsync-exclude.txt ]] && code_excludes+=(--exclude-from rsync-exclude.txt)
+
+   echo "Copying the database..."
+   tmp=$(mktemp -d) || return 1
+   wp db export "$tmp/${site}.sql" --quiet && rsync "$tmp/${site}.sql" "${alias}":~/
+   local copied=$?
+   rm -rf "$tmp"
+   (( copied == 0 )) || return 1
+
+   # Match the local table prefix, and empty the staging database so only the local tables remain.
+   local prefix
+   prefix=$(wp config get table_prefix 2>/dev/null)
+   [[ -n $prefix ]] && wp @stage config set table_prefix "$prefix" --quiet
+   wp @stage db reset --yes --quiet
+   wp @stage db import "${site}.sql"
+   local imported=$?
+   # The dump holds client data, so it is removed whether or not the import worked.
+   ssh "$alias" "rm -f ~/${site}.sql"
+   (( imported == 0 )) || return 1
+   # Hide the site from search engines straight away, in case a later step fails.
+   wp @stage option update blog_public 0 --quiet
+   wp @stage search-replace "${site}.localhost" "$host" --all-tables --precise --quiet || return 1
+
+   echo "Copying wp-content..."
+   ssh "$alias" "mkdir -p ~/www/wp-content"
+   for dir in themes mu-plugins plugins; do
+       [[ -d wp-content/$dir ]] || continue
+       rsync "${code_excludes[@]}" "wp-content/$dir/" "${alias}:~/www/wp-content/$dir/" || return 1
+   done
+   if [[ -d wp-content/uploads ]]; then
+       rsync "wp-content/uploads/" "${alias}:~/www/wp-content/uploads/" || return 1
+   fi
+
+   echo "Applying staging settings..."
+   wp @stage config set WP_ENVIRONMENT_TYPE staging --quiet
+   # keith-newsite turns debugging on for staging domains; the log would sit in public wp-content.
+   wp @stage config set WP_DEBUG false --raw --quiet
+   wp @stage config set WP_DEBUG_LOG false --raw --quiet
+   wp @stage config set WP_DEBUG_DISPLAY false --raw --quiet
+   wp @stage config set JETPACK_STAGING_MODE true --raw --quiet
+   wp @stage config set ACF_PRO_LICENSE "getenv('WP_ACF_PRO_LICENSE')" --raw --quiet
+   wp @stage config set GOOGLE_API_KEY "getenv('WP_GOOGLE_API_KEY')" --raw --quiet
+   # The list is split into separate plugin names with ${=...}; zsh does not split unquoted variables.
+   wp @stage plugin deactivate ${=STAGING_PLUGINS_DELETE} 2>/dev/null
+   wp @stage plugin delete ${=STAGING_PLUGINS_DELETE} 2>/dev/null
+   wp @stage rewrite flush --quiet
+   ssh "$alias" "cd ~/www/wp-content && find . -type d -exec chmod 755 {} + && find . -type f -exec chmod 644 {} +"
 }
 
 # Deploys the current theme to a specified remote server, either staging or production.

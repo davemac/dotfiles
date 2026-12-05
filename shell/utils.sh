@@ -190,7 +190,7 @@ listcmds() {
 
     # Theme Deployment
     echo -e "${BOLD}${YELLOW}Theme Deployment (deployment.sh)${NC}"
-    echo -e "${GREEN}firstdeploy${NC}      Initial site deployment to staging"
+    echo -e "${GREEN}stageup${NC}          Create a Keith staging site and copy the local site to it"
     echo -e "${GREEN}firstdeploy-prod${NC} Initial site deployment to production"
     echo -e "${GREEN}depto${NC}            Deploy theme files to staging or production"
     echo ""

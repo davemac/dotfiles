@@ -263,8 +263,8 @@ _pull_db() {
 
     # Configure plugins for local development
     message "Configuring plugins for local environment..."
-    wp plugin deactivate ${PROD_PLUGINS_DEACTIVATE:-worker wp-rocket passwords-evolved} 2>/dev/null
-    wp plugin activate ${DEV_PLUGINS_ACTIVATE:-query-monitor acf-theme-code-pro} 2>/dev/null
+    wp plugin deactivate ${=PROD_PLUGINS_DEACTIVATE:-worker wp-rocket passwords-evolved} 2>/dev/null
+    wp plugin activate ${=DEV_PLUGINS_ACTIVATE:-query-monitor acf-theme-code-pro} 2>/dev/null
     wp jetpack module deactivate protect 2>/dev/null
     wp jetpack module deactivate account-protection 2>/dev/null
 
@@ -511,7 +511,7 @@ pushstage() {
    local staging_url="https://$current.$staging_domain"
    wp @stage search-replace "https://$current.localhost" "$staging_url" --all-tables --precise
 
-   wp @stage plugin deactivate ${STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
+   wp @stage plugin deactivate ${=STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
    wp @stage option update blog_public 0
 
    cd ~/Sites/"$current"/wp-content/themes/"$current"

@@ -9,7 +9,7 @@ dotfiles/
 ├── shell/
 │   ├── cloudflare.sh     # Cloudflare zone management (cf-opt, cf-check)
 │   ├── config.sh         # Global configuration management
-│   ├── deployment.sh      # Theme deployment (firstdeploy, depto)
+│   ├── deployment.sh      # Staging setup and theme deployment (stageup, firstdeploy-prod, depto)
 │   ├── git.sh            # Git utilities and branch management
 │   ├── utils.sh          # System utilities and common aliases
 │   ├── wp-core.sh        # WordPress WP-CLI shortcuts and aliases
@@ -163,6 +163,7 @@ All database-related functions consolidated:
 File sync operations between environments:
 - `getups`: Sync WordPress uploads directory from remote (`l`/`s`, `-week`/`-latest`)
 - `pushups`: Push uploads to remote server (`-auto`, `-target`)
+- Both skip files matching `UPLOAD_EXCLUDES` (default `*.pdf *.docx *.zip`) in either direction, so client PDFs, Word files and ZIPs are not synced. This took effect on 5 December 2026, when a word-splitting bug that ignored the list was fixed. Set `UPLOAD_EXCLUDES=""` in `.dotfiles-config` to copy everything. `stageup` does not use the list
 
 ### Diagnostics and Troubleshooting (wp-diagnostics.sh)
 Tools for debugging WordPress issues:
@@ -198,7 +199,7 @@ Multi-site bulk operations that iterate every `wordpress-*` MCP server registere
 
 ### Theme Deployment (deployment.sh)
 Deployment automation:
-- `firstdeploy`: Initial site deployment to staging
+- `stageup [--dry-run] [--copy-only] [--user NAME]`: Create a staging site on Keith at `<site>.dmctest.com.au` (via the keith-newsite skill script, after its dry run and a confirmation) and copy the local site to it: database with URLs rewritten, themes, mu-plugins, plugins and uploads. DNS is covered by the `*.dmctest.com.au` wildcard. If a run stops part way, `stageup --copy-only` finishes the copy. Afterwards `pushstage` updates the database
 - `firstdeploy-prod`: Initial site deployment to production
 - `depto`: Deploy theme files to staging or production
 

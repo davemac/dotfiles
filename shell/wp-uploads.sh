@@ -35,6 +35,11 @@
 #
 # Configuration:
 # • Uses UPLOAD_EXCLUDES from .dotfiles-config for file exclusion patterns
+#   (default "*.pdf *.docx *.zip"). Matching files are NOT copied in either direction:
+#   a PDF added on live will not come down with getups, and one added locally will not go up
+#   with pushups. Before 5 December 2026 a word-splitting bug meant the list was ignored and
+#   everything was copied. Set UPLOAD_EXCLUDES="" in .dotfiles-config to copy everything.
+#   stageup does not use this list: its first copy to staging sends every upload.
 # • Supports SSH timeout configuration via SSH_TIMEOUT
 # • Auto-detects WordPress root and uploads directory structure
 #
@@ -45,7 +50,8 @@
 _build_exclude_opts() {
     load_dotfiles_config 2>/dev/null || true
     exclude_opts=()
-    for pattern in ${UPLOAD_EXCLUDES:-*.pdf *.docx}; do
+    # UPLOAD_EXCLUDES is always set by load_dotfiles_config (default "*.pdf *.docx *.zip").
+    for pattern in ${=UPLOAD_EXCLUDES}; do
         exclude_opts+=(--exclude "$pattern")
     done
 }
@@ -102,6 +108,7 @@ getups() {
     # Handle --help flag (check all arguments)
     for arg in "$@"; do
         if [[ "$arg" == "--help" || "$arg" == "-h" ]]; then
+            load_dotfiles_config 2>/dev/null || true
         echo "WordPress Uploads Download Tool"
         echo ""
         echo "USAGE:"
@@ -112,6 +119,10 @@ getups() {
         echo "  getups s -latest                    # Download only last 2 months from staging"
         echo "  getups l -latest                    # Download only last 2 months from live"
         echo "  getups --help                       # Show this help message"
+        echo ""
+        echo "SKIPPED FILES:"
+        echo "  Files matching UPLOAD_EXCLUDES (now: ${UPLOAD_EXCLUDES:-none}) are not copied."
+        echo "  Set UPLOAD_EXCLUDES=\"\" in ~/dotfiles/.dotfiles-config to copy everything."
         echo ""
         echo "ARGUMENTS:"
         echo "  s                   Staging environment"
