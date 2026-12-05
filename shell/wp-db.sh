@@ -171,7 +171,8 @@ _pull_db() {
 
     # Get remote URL for search-replace
     message "Getting ${env_label} site URL..."
-    local REMOTE_URL=$(wp "$wp_alias" option get siteurl 2>/dev/null)
+    # PHP notices on the remote can print to stdout, so keep only the URL line.
+    local REMOTE_URL=$(wp "$wp_alias" option get siteurl 2>/dev/null | grep -m1 -E '^https?://')
 
     if [ -z "$REMOTE_URL" ]; then
         error "Failed to get ${env_label} site URL"
