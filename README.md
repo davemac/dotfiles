@@ -212,7 +212,7 @@ Client previews run on Keith at `https://<site>.dmctest.com.au`. Run every comma
 | `stageup --user NAME` | Picks the Keith username. By default it is the folder name, or `<site>stg` when the live site is also on Keith |
 | `pushstage` | Replaces staging's database with the local one, then blocks email and scrubs again |
 | `stagedown --dry-run` | Shows what would be removed on Keith and on this Mac. Changes nothing |
-| `stagedown` | Deletes the staging account on Keith (files, database, certificate), then the `<site>-s` block in `~/.ssh/config` (backup in `~/.ssh/config.stagedown-bak`), `@stage` in `wp-cli.yml` and the keith-newsite credentials file and log. Asks you to type the account name first |
+| `stagedown` | Deletes the staging account on Keith (files, database, certificate) and its `AllowUsers` line in Keith's sshd_config, then the `<site>-s` block in `~/.ssh/config` (backup in `~/.ssh/config.stagedown-bak`), `@stage` in `wp-cli.yml` and the keith-newsite credentials file and log. Asks you to type the account name first |
 
 How staging is protected:
 

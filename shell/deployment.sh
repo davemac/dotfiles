@@ -22,7 +22,8 @@
 #
 # • stagedown [--dry-run]      - Remove a Keith staging site made by stageup
 #   Features:
-#   - Deletes the DirectAdmin account (files, database, certificate) through the root 'keith' alias
+#   - Deletes the DirectAdmin account (files, database, certificate) and its sshd AllowUsers line
+#     through the root 'keith' alias
 #   - Removes the <site>-s block in ~/.ssh/config (with a backup), @stage in wp-cli.yml and the
 #     keith-newsite credentials file and log
 #   - Deletes only a plain user account holding just this staging site; asks you to type the account name
@@ -217,8 +218,11 @@ stageup() {
    _stage_confirm "Create $domain on Keith and copy $site to it?" || { _stage_note "Stopped. Nothing was created."; return 1; }
 
    _stage_step 1 6 "Keith account" "keith-newsite, a few minutes"
-   if ! "$newsite" --alias "$alias" "$user" "$domain"; then
-       _stage_error "keith-newsite stopped." "If the account was created, finish with: stageup --copy-only"
+   "$newsite" --alias "$alias" "$user" "$domain" 2>&1 | _stage_newsite_filter
+   if (( pipestatus[1] )); then
+       _stage_error "keith-newsite stopped." \
+           "If it says to re-run with --resume: ${newsite/#$HOME/~} --resume --alias $alias $user $domain" \
+           "Then finish with: stageup --copy-only"
        return 1
    fi
    _stage_step 2 6 "wp-cli.yml"
@@ -359,6 +363,10 @@ stagedown() {
                return 1 ;;
        esac
        _stage_ok "Account $user deleted on Keith"
+       case ${del[SSHD]} in
+           removed) _stage_ok "Removed AllowUsers $user from Keith's sshd_config" ;;
+           failed) _stage_warn "Could not remove 'AllowUsers $user' from Keith's sshd_config (left as it was)." "Remove that line by hand." ;;
+       esac
    fi
 
    _stage_step 2 2 "Remove local entries"
@@ -439,7 +447,22 @@ CFG
 )
 rc=$?
 for i in $(seq 1 60); do
-    [[ -d $users/$U ]] || { echo STATUS=deleted; exit 0; }
+    if [[ ! -d $users/$U ]]; then
+        # DirectAdmin no longer manages AllowUsers (1.710), so remove the account's line here, so
+        # a later account reusing the name does not inherit SSH access. Reload only if sshd -t passes.
+        cfg=/etc/ssh/sshd_config
+        if grep -qx "AllowUsers $U" "$cfg"; then
+            bak=/root/sshd_config.bak-$U-$(date +%Y%m%d%H%M)
+            if cp -p "$cfg" "$bak" && chmod 600 "$bak" && sed -i "/^AllowUsers $U\$/d" "$cfg" && sshd -t && systemctl reload sshd; then
+                echo "SSHD=removed"
+            else
+                [[ -f $bak ]] && cp -p "$bak" "$cfg"
+                echo "SSHD=failed"
+            fi
+        fi
+        echo STATUS=deleted
+        exit 0
+    fi
     sleep 2
 done
 if (( rc )) || [[ $resp == *error=1* ]]; then
@@ -644,6 +667,19 @@ _stage_newsite_plan() {
    fi
    [[ -n $preflight ]] && _stage_ok "Free on Keith: ${preflight% are free.}"
    _stage_table "${rows[@]}"
+}
+
+# Tidies keith-newsite's live output: drops its plan (already shown as a table, and it holds the
+# key fingerprint), the pre-flight line and DirectAdmin's task log lines (all kept in its run log).
+_stage_newsite_filter() {
+   awk '
+       /^Plan$/ { skip = 1; next }
+       skip && /^[ \t]*$/ { skip = 0; next }
+       skip { next }
+       /^Server pre-flight OK:/ { next }
+       /^[0-9][0-9][0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] [0-9:]+ +info / { next }
+       /^[ \t]*$/ { next }
+       { print "  " $0; fflush() }'
 }
 
 # Turns one line of keith-newsite's plan into a short table row: label, value, dim detail.
