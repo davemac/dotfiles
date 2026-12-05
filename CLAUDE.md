@@ -47,7 +47,7 @@ Gotchas:
 
 - Shell snapshots (Claude Code) keep functions but drop plain variables, so the `_stage_*` helpers set colours and find `~/dotfiles/wp` on every call rather than in globals.
 - Email must be blocked, and `WP_ENVIRONMENT_TYPE` set to `staging`, before any real database reaches staging: the mu-plugin only acts on staging sites.
-- `stagedown` refuses any account whose domains are not all under the staging domain; live accounts can share a plain name with staging ones (`speech` is staging, `speechsounds` is live).
+- `stagedown` deletes only a plain `user` account whose single domain is `<site>.<staging domain>`; live accounts can share a plain name with staging ones (`speech` is staging, `speechsounds` is live). If the alias's user is missing on Keith it checks no other account holds the domain before touching local files.
 - Lists such as `STAGING_PLUGINS_DELETE` must be split with `${=VAR}`: zsh does not split unquoted variables.
 
 ## Conventions

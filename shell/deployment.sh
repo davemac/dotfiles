@@ -25,7 +25,7 @@
 #   - Deletes the DirectAdmin account (files, database, certificate) through the root 'keith' alias
 #   - Removes the <site>-s block in ~/.ssh/config (with a backup), @stage in wp-cli.yml and the
 #     keith-newsite credentials file and log
-#   - Refuses any account with a domain outside the staging domain; asks you to type the account name
+#   - Deletes only a plain user account holding just this staging site; asks you to type the account name
 #
 # Output: both commands print coloured box tables on a terminal (NO_COLOR turns colour off).
 #

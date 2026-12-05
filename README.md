@@ -226,7 +226,7 @@ How staging is protected:
 
 Not covered: payment settings. Live payment keys are copied as they are, so check a shop's payment settings on staging before sending its link. Anything edited on staging is lost on the next `pushstage` (`wp @stage db import backup.sql` restores the previous copy).
 
-`stagedown` only ever acts on an account whose every domain ends in the staging domain, so a live site's account is refused. DNS needs no step: a proxied wildcard `*.dmctest.com.au` record in Cloudflare points every staging name at Keith.
+`stagedown` only deletes a plain DirectAdmin user account that holds this one staging site and nothing else, so live sites, accounts with several sites and reseller accounts are refused. It also refuses when `~/.ssh/config` has a stale or duplicated `<site>-s` block, and leaves `@stage` alone if it points somewhere else. DNS needs no step: a proxied wildcard `*.dmctest.com.au` record in Cloudflare points every staging name at Keith.
 
 Output uses colour and box tables on a terminal; set `NO_COLOR` to turn colour off.
 
