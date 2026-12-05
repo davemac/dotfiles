@@ -4,6 +4,7 @@
  *
  * Run through WP-CLI:
  *   wp eval-file staging-scrub.php dry               Counts what would change. Changes nothing; safe anywhere.
+ *   wp eval-file staging-scrub.php counts            The same counts as key, tab, number lines (for stageup's tables).
  *   wp eval-file staging-scrub.php run <domain>      Scrubs. Refuses unless the site is a staging site.
  *
  * Administrators are never changed. Non-admin users and WooCommerce orders are anonymised so the
@@ -99,13 +100,19 @@ $dmc_flamingo       = $dmc_v( 'SELECT COUNT(*) FROM %i WHERE post_type IN (%s,%s
 $dmc_comments       = $dmc_v( "SELECT COUNT(*) FROM %i WHERE comment_type <> 'order_note' AND user_id NOT IN ({$dmc_keep_ph})", $wpdb->comments, ...$dmc_admins );
 $dmc_notes          = $dmc_v( "SELECT COUNT(*) FROM %i WHERE comment_type = 'order_note'", $wpdb->comments );
 
-$dmc_verb = $dmc_dry ? 'Would' : 'Will';
-WP_CLI::log( sprintf( '  %s anonymise %d non-admin users (%d admins kept).', $dmc_verb, $dmc_users, count( $dmc_admins ) ) );
-WP_CLI::log( sprintf( '  %s anonymise %d WooCommerce orders, refunds and subscriptions.', $dmc_verb, $dmc_orders ) );
-WP_CLI::log( sprintf( '  %s delete %d form entries and %d Flamingo messages and contacts.', $dmc_verb, $dmc_entries, $dmc_flamingo ) );
-WP_CLI::log( sprintf( '  %s anonymise %d comments and reviews, and delete %d order notes.', $dmc_verb, $dmc_comments, $dmc_notes ) );
+// "counts" prints key, tab, number lines for the shell to draw as a table.
+if ( 'counts' === $dmc_mode ) {
+	foreach ( array( 'users' => $dmc_users, 'orders' => $dmc_orders, 'comments' => $dmc_comments, 'entries' => $dmc_entries, 'flamingo' => $dmc_flamingo, 'notes' => $dmc_notes, 'admins' => count( $dmc_admins ) ) as $dmc_key => $dmc_count ) {
+		WP_CLI::line( $dmc_key . "\t" . $dmc_count );
+	}
+	return;
+}
 
 if ( $dmc_dry ) {
+	WP_CLI::log( sprintf( '  Would anonymise %d non-admin users (%d admins kept).', $dmc_users, count( $dmc_admins ) ) );
+	WP_CLI::log( sprintf( '  Would anonymise %d WooCommerce orders, refunds and subscriptions.', $dmc_orders ) );
+	WP_CLI::log( sprintf( '  Would delete %d form entries and %d Flamingo messages and contacts.', $dmc_entries, $dmc_flamingo ) );
+	WP_CLI::log( sprintf( '  Would anonymise %d comments and reviews, and delete %d order notes.', $dmc_comments, $dmc_notes ) );
 	return;
 }
 

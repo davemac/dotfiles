@@ -127,12 +127,12 @@ stageup() {
            --copy-only) copy_only=1 ;;
            --user)
                if (( $# < 2 )) || [[ $2 == -* ]]; then
-                   echo "Error: --user needs a name. $usage"
+                   _stage_error "--user needs a name." "$usage"
                    return 1
                fi
                shift; user=$1 ;;
-           -h|--help) echo "$usage"; return 0 ;;
-           *) echo "Unknown option: $1"; return 1 ;;
+           -h|--help) print -r -- "$usage"; return 0 ;;
+           *) _stage_error "Unknown option: $1" "$usage"; return 1 ;;
        esac
        shift
    done
@@ -141,7 +141,7 @@ stageup() {
    local site=${${PWD%%/wp-content*}##*/}
    cd ~/Sites/"$site" || return 1
    if [[ ! -f wp-config.php ]]; then
-       echo "Error: no wp-config.php in ~/Sites/$site."
+       _stage_error "No wp-config.php in ~/Sites/$site."
        return 1
    fi
 
@@ -155,86 +155,269 @@ stageup() {
    local alias="${site}-s"
    local domain="${site}.${STAGING_DOMAIN:-dmctest.com.au}"
    local newsite=~/.claude/skills/keith-newsite/scripts/keith-newsite.zsh
+   local tag=""
+   (( dry_run )) && tag="DRY RUN"
 
    # Finish an earlier run that created the account but stopped before or during the copy.
    if (( copy_only )); then
+       _stage_banner "stageup --copy-only" "$site  ->  https://$domain" "$tag"
        if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') == "$alias" ]]; then
-           echo "Error: '$alias' is not in ~/.ssh/config, so there is no staging account to copy to. Run stageup without --copy-only."
+           _stage_error "'$alias' is not in ~/.ssh/config, so there is no staging account to copy to." "Run stageup without --copy-only."
            return 1
        fi
        _stage_check_wpcli_alias "$alias" || return 1
        if (( dry_run )); then
-           echo "Would copy $site to https://$domain ($alias), block email and scrub:"
-           _stage_scrub_preview
-           echo "Dry run only: nothing was copied."
+           _stage_plan_steps "$site" "$alias" "$domain"
+           _stage_done_dry "Nothing was copied."
            return 0
        fi
-       if ! read -q "?Copy $site to https://$domain, replacing its database? [y/N] "; then
-           echo
-           echo "Stopped. Nothing was copied."
-           return 1
-       fi
-       echo
+       _stage_confirm "Copy $site to https://$domain, replacing its database?" || { _stage_note "Stopped. Nothing was copied."; return 1; }
        _stage_write_wpcli_alias "$alias"
        _stage_copy "$site" "$alias" "$domain" || return 1
-       echo
-       echo "Staging is ready: https://$domain"
+       _stage_ready "$domain"
        return 0
    fi
 
+   _stage_banner "stageup" "$site  ->  https://$domain" "$tag"
+   _stage_table \
+       "d:Local site"$'\t'"~/Sites/$site  ($site.localhost)" \
+       "d:Staging address"$'\t'"g:https://$domain" \
+       "d:Keith account"$'\t'"$user" \
+       "d:SSH alias"$'\t'"$alias"
+
    if [[ ! $user =~ '^[a-z][a-z0-9]{2,15}$' ]]; then
-       echo "Error: Keith username '$user' must be 3-16 lowercase letters or digits, starting with a letter."
-       echo "Pass a shorter one with: stageup --user <name>"
+       _stage_error "Keith username '$user' must be 3-16 lowercase letters or digits, starting with a letter." "Pass a shorter one with: stageup --user <name>"
        return 1
    fi
-
    if [[ ! -x $newsite ]]; then
-       echo "Error: keith-newsite script not found at $newsite."
+       _stage_error "keith-newsite script not found at $newsite."
        return 1
    fi
    if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') != "$alias" ]]; then
-       echo "Staging already exists: '$alias' is in ~/.ssh/config. Use pushstage to update the database,"
-       echo "or stageup --copy-only if an earlier stageup stopped before copying the site."
+       _stage_warn "Staging already exists: '$alias' is in ~/.ssh/config." "Use pushstage to update the database, or stageup --copy-only if an earlier stageup stopped before copying the site."
        return 1
    fi
    _stage_check_wpcli_alias "$alias" || return 1
 
+   _stage_newsite_plan "$newsite" --alias "$alias" "$user" "$domain" || return 1
+   _stage_plan_steps "$site" "$alias" "$domain"
+
    if (( dry_run )); then
-       "$newsite" --dry-run --alias "$alias" "$user" "$domain" || return 1
-       echo
-       echo "Then, on https://$domain:"
-       echo "  1. Add @stage ($alias, path www) to wp-cli.yml if missing."
-       echo "  2. Block all email, export the local database, import it on staging, replace ${site}.localhost with $domain."
-       echo "  3. Scrub personal data. From the local database:"
-       _stage_scrub_preview
-       echo "  4. Copy themes, mu-plugins, plugins and uploads."
-       echo "  5. Staging settings, remove dev plugins (${STAGING_PLUGINS_DELETE}), discourage search engines, flush permalinks, fix permissions."
-       echo "Dry run only: nothing was created or copied."
+       _stage_done_dry "Nothing was created or copied."
        return 0
    fi
 
-   "$newsite" --dry-run --alias "$alias" "$user" "$domain" || return 1
-   echo
-   if ! read -q "?Create $domain on Keith and copy $site to it? [y/N] "; then
-       echo
-       echo "Stopped. Nothing was created."
-       return 1
-   fi
-   echo
+   _stage_confirm "Create $domain on Keith and copy $site to it?" || { _stage_note "Stopped. Nothing was created."; return 1; }
 
+   _stage_step 1 6 "Keith account" "keith-newsite, a few minutes"
    if ! "$newsite" --alias "$alias" "$user" "$domain"; then
-       echo "keith-newsite stopped. If the account was created, finish with: stageup --copy-only"
+       _stage_error "keith-newsite stopped." "If the account was created, finish with: stageup --copy-only"
        return 1
    fi
+   _stage_step 2 6 "wp-cli.yml"
    _stage_write_wpcli_alias "$alias"
    if ! _stage_copy "$site" "$alias" "$domain"; then
-       echo "The copy stopped. Fix the error above, then run: stageup --copy-only"
+       _stage_error "The copy stopped." "Fix the error above, then run: stageup --copy-only"
        return 1
    fi
+   _stage_ready "$domain"
+}
 
-   echo
-   echo "Staging is ready: https://$domain"
-   echo "Update it later with: pushstage"
+# --- Output helpers for stageup and the staging scrub -------------------------------------------
+# Colours are set per call (not in global variables, which shell snapshots drop) and only when
+# printing to a terminal. NO_COLOR turns them off.
+
+# Sets B (bold), D (dim), G (green), R (red), Y (yellow), C (cyan) and N (reset) in the caller's
+# local variables. Call after: local B D G R Y C N
+_stage_colours() {
+   if [[ -t 1 && -z $NO_COLOR ]]; then
+       B=$'\e[1m' D=$'\e[2m' G=$'\e[32m' R=$'\e[31m' Y=$'\e[33m' C=$'\e[36m' N=$'\e[0m'
+   else
+       B='' D='' G='' R='' Y='' C='' N=''
+   fi
+}
+
+# Width to draw at: the terminal's, capped at 110.
+_stage_width() {
+   local cols=${COLUMNS:-$(tput cols 2>/dev/null)}
+   cols=${cols:-100}
+   (( cols > 110 )) && cols=110
+   print -r -- $cols
+}
+
+# A boxed title line. Arguments: command, what it acts on, optional tag (for example DRY RUN).
+_stage_banner() {
+   local B D G R Y C N; _stage_colours
+   local plain="$1   $2${3:+   [$3]}" e=''
+   local w=$(( ${#plain} + 4 ))
+   print -r -- ""
+   print -r -- "${C}╭${(l:w-2::─:)e}╮${N}"
+   print -r -- "${C}│${N} ${B}$1${N}   $2${3:+   ${Y}${B}[$3]${N}} ${C}│${N}"
+   print -r -- "${C}╰${(l:w-2::─:)e}╯${N}"
+}
+
+# A numbered step heading. Arguments: step, total, title, optional dim note.
+_stage_step() {
+   local B D G R Y C N; _stage_colours
+   print -r -- ""
+   print -r -- "${C}${B}[$1/$2]${N} ${B}$3${N}${4:+  ${D}$4${N}}"
+}
+
+# A plain section heading. Arguments: title, optional dim note.
+_stage_heading() {
+   local B D G R Y C N; _stage_colours
+   print -r -- ""
+   print -r -- "${B}$1${N}${2:+  ${D}$2${N}}"
+}
+
+_stage_ok()   { local B D G R Y C N; _stage_colours; print -r -- "${G}OK${N}  $1"; }
+_stage_note() { local B D G R Y C N; _stage_colours; print -r -- "${D}$1${N}"; }
+_stage_warn() { local B D G R Y C N; _stage_colours; print -r -- "${Y}${B}Note:${N} $1"; [[ -n $2 ]] && print -r -- "      $2"; }
+_stage_error() { local B D G R Y C N; _stage_colours; print -r -- "${R}${B}Error:${N} $1" >&2; [[ -n $2 ]] && print -r -- "       $2" >&2; }
+
+# Asks a yes/no question; returns 0 only for y.
+_stage_confirm() {
+   local B D G R Y C N; _stage_colours
+   print -r -- ""
+   local answer
+   read -q "answer?${Y}${B}?${N} ${B}$1${N} [y/N] "
+   local rc=$?
+   print -r -- ""
+   return $rc
+}
+
+# Draws a box table. Arguments: optional --header (first row is a header), then one argument per
+# row with cells separated by tabs. A cell may start with g: (green), r: (red), y: (yellow),
+# d: (dim) or b: (bold). Numbers are right-aligned. The last column wraps to fit the terminal.
+_stage_table() {
+   local B D G R Y C N; _stage_colours
+   local header=0
+   [[ $1 == --header ]] && { header=1; shift; }
+   local -a rows widths cells seg wrapped
+   rows=("$@")
+   local row cell colour text line e='' top mid bot
+   local -i i n ncols=0 avail first=1
+
+   for row in "${rows[@]}"; do
+       cells=("${(@ps:\t:)row}")
+       (( $#cells > ncols )) && ncols=$#cells
+       for (( i = 1; i <= $#cells; i++ )); do
+           cell=${cells[i]#[grydb]:}
+           (( ${#cell} > ${widths[i]:-0} )) && widths[i]=${#cell}
+       done
+   done
+   avail=$(( $(_stage_width) - 4 - 3 * (ncols - 1) ))
+   for (( i = 1; i < ncols; i++ )); do (( avail -= widths[i] )); done
+   (( avail < 20 )) && avail=20
+   (( widths[ncols] > avail )) && widths[ncols]=$avail
+
+   for (( i = 1; i <= ncols; i++ )); do seg+=("${(l:widths[i]+2::─:)e}"); done
+   top="${D}┌${(j:┬:)seg}┐${N}"
+   mid="${D}├${(j:┼:)seg}┤${N}"
+   bot="${D}└${(j:┴:)seg}┘${N}"
+
+   print -r -- "$top"
+   for row in "${rows[@]}"; do
+       cells=("${(@ps:\t:)row}")
+       local last=${cells[ncols]-} lastcolour=''
+       [[ $last == [grydb]:* ]] && { lastcolour=${last[1]}; last=${last[3,-1]}; }
+       wrapped=("${(@f)$(print -r -- "$last" | fold -s -w ${widths[ncols]})}")
+       for (( n = 1; n <= $#wrapped; n++ )); do
+           line="${D}│${N}"
+           for (( i = 1; i <= ncols; i++ )); do
+               colour=''
+               if (( i == ncols )); then
+                   cell=${wrapped[n]% }; colour=$lastcolour
+               elif (( n == 1 )); then
+                   cell=${cells[i]-}
+                   [[ $cell == [grydb]:* ]] && { colour=${cell[1]}; cell=${cell[3,-1]}; }
+               else
+                   cell=''
+               fi
+               if [[ $cell == <-> ]]; then text=${(l:widths[i]:)cell}; else text=${(r:widths[i]:)cell}; fi
+               case $colour in
+                   g) text=$G$text$N ;;
+                   r) text=$R$text$N ;;
+                   y) text=$Y$text$N ;;
+                   d) text=$D$text$N ;;
+                   b) text=$B$text$N ;;
+               esac
+               (( header && first )) && text=$B$text$N
+               line+=" $text ${D}│${N}"
+           done
+           print -r -- "$line"
+       done
+       (( header && first )) && print -r -- "$mid"
+       first=0
+   done
+   print -r -- "$bot"
+}
+
+# Runs keith-newsite's dry run and shows its plan as a table. If its output is not in the expected
+# shape it is shown as it is. Arguments: script path, then its arguments.
+_stage_newsite_plan() {
+   local newsite=$1; shift
+   local out line preflight=''
+   local -i rc inplan=0
+   local -a rows
+   _stage_heading "Keith account" "planned by keith-newsite, nothing created yet"
+   out=$("$newsite" --dry-run "$@" 2>&1)
+   rc=$?
+   if (( rc )); then
+       print -r -- "$out"
+       _stage_error "keith-newsite's dry run failed, so nothing was created."
+       return $rc
+   fi
+   for line in "${(@f)out}"; do
+       [[ $line == 'Server pre-flight OK:'* ]] && preflight=${line#Server pre-flight OK: }
+       [[ $line == Plan ]] && { inplan=1; continue; }
+       (( inplan )) || continue
+       [[ -z $line ]] && break
+       [[ $line =~ '^  ([A-Za-z]+( [A-Za-z]+)*)  +(.+)$' ]] && rows+=("d:${match[1]}"$'\t'"${match[3]% }")
+   done
+   if (( ! $#rows )); then
+       print -r -- "$out"
+       return 0
+   fi
+   [[ -n $preflight ]] && _stage_ok "Free on Keith: $preflight"
+   _stage_table "${rows[@]}"
+   _stage_note "Debugging is switched on by the install and off again by stageup in step 6."
+}
+
+# Shows what stageup does after the account exists, with the scrub counts from the local database.
+# Arguments: site, SSH alias, staging host name.
+_stage_plan_steps() {
+   local site=$1 alias=$2 host=$3
+   _stage_heading "Then on https://$host"
+   _stage_table --header \
+       "Step"$'\t'"What happens" \
+       "1"$'\t'"Create the Keith account above" \
+       "2"$'\t'"Add @stage ($alias, path www) to wp-cli.yml if it is missing" \
+       "3"$'\t'"g:Block all email, then copy the local database across and change $site.localhost to $host" \
+       "4"$'\t'"g:Scrub personal data (counts below)" \
+       "5"$'\t'"Copy themes, mu-plugins, plugins and uploads (form uploads, customer downloads and WooCommerce logs left out)" \
+       "6"$'\t'"Staging settings, debugging off, remove ${STAGING_PLUGINS_DELETE:-dev plugins}, hide from search engines, flush permalinks, fix permissions"
+   _stage_scrub_preview
+}
+
+# Final line of a dry run. Argument: what was not done.
+_stage_done_dry() {
+   local B D G R Y C N; _stage_colours
+   print -r -- ""
+   print -r -- "${Y}${B}Dry run only.${N} $1"
+}
+
+# The finished message and what to do next. Argument: staging host name.
+_stage_ready() {
+   local B D G R Y C N; _stage_colours
+   print -r -- ""
+   print -r -- "${G}${B}Staging is ready:${N} ${G}https://$1${N}"
+   _stage_table --header \
+       "Next time"$'\t'"Command" \
+       "Database changes"$'\t'"pushstage" \
+       "Theme changes"$'\t'"depto -auto" \
+       "New images"$'\t'"pushups -auto" \
+       "y:Shop? Payments"$'\t'"y:Check payment settings on staging before sending the link"
 }
 
 # Prints the folder holding the staging mail blocker and scrub script (~/dotfiles/wp).
@@ -256,21 +439,47 @@ _stage_block_mail() {
    wp @stage config set WP_ENVIRONMENT_TYPE staging --quiet || return 1
 }
 
-# Blocks email on the @stage site and scrubs personal data from its database: non-admin users and
-# WooCommerce orders anonymised, form entries deleted. Run from the site root after the import and
-# URL rewrite. Argument: SSH alias.
+# Blocks email on the @stage site and scrubs personal data from its database: non-admin users,
+# orders and comment authors anonymised, form entries and order notes deleted, private upload folders
+# removed. Run from the site root after the import and URL rewrite. Argument: SSH alias.
 _stage_scrub() {
-   local alias=$1
+   local alias=$1 counts
+   local script=$(_stage_wp_dir)/staging-scrub.php
    load_dotfiles_config 2>/dev/null || true
-   echo "Blocking email and scrubbing personal data on staging..."
    _stage_block_mail "$alias" || return 1
+   _stage_ok "Email blocked on staging"
    ssh "$alias" "cd ~/www/wp-content/uploads 2>/dev/null && rm -rf $(_stage_private_uploads)"
-   wp @stage eval-file - run "${STAGING_DOMAIN:-dmctest.com.au}" < "$(_stage_wp_dir)/staging-scrub.php"
+   counts=$(wp @stage eval-file - counts < "$script" 2>/dev/null)
+   [[ -n $counts ]] && _stage_scrub_table "$counts"
+   wp @stage eval-file - run "${STAGING_DOMAIN:-dmctest.com.au}" < "$script" || return 1
+}
+
+# Shows scrub counts as a table. Argument: the "counts" output of staging-scrub.php (key, tab, number).
+_stage_scrub_table() {
+   local -A c
+   local line
+   for line in "${(@f)1}"; do c[${line%%$'\t'*}]=${line#*$'\t'}; done
+   _stage_table --header \
+       "Personal data"$'\t'"Count"$'\t'"On staging" \
+       "Non-admin users"$'\t'"${c[users]:-0}"$'\t'"y:anonymised" \
+       "Orders, refunds, subscriptions"$'\t'"${c[orders]:-0}"$'\t'"y:anonymised" \
+       "Comments and reviews"$'\t'"${c[comments]:-0}"$'\t'"y:author anonymised" \
+       "Form entries"$'\t'"${c[entries]:-0}"$'\t'"r:deleted" \
+       "Flamingo messages, contacts"$'\t'"${c[flamingo]:-0}"$'\t'"r:deleted" \
+       "Order notes"$'\t'"${c[notes]:-0}"$'\t'"r:deleted" \
+       "Admins"$'\t'"${c[admins]:-0}"$'\t'"g:kept as they are"
 }
 
 # Counts, in the local database, what _stage_scrub would change on staging. Changes nothing.
 _stage_scrub_preview() {
-   wp eval-file "$(_stage_wp_dir)/staging-scrub.php" dry 2>/dev/null || echo "  (could not count: is the local site working?)"
+   local counts
+   counts=$(wp eval-file "$(_stage_wp_dir)/staging-scrub.php" counts 2>/dev/null)
+   if [[ -z $counts ]]; then
+       _stage_warn "Could not count personal data: is the local site working?"
+       return 0
+   fi
+   _stage_heading "Personal data to scrub" "counted in the local database"
+   _stage_scrub_table "$counts"
 }
 
 # Stops when wp-cli.yml already has an @stage alias pointing somewhere other than the given SSH alias.
@@ -279,7 +488,7 @@ _stage_check_wpcli_alias() {
    [[ -f wp-cli.yml ]] || return 0
    current=$(awk '/^@stage:/ { s = 1; next } s && /^[^ ]/ { s = 0 } s && $1 == "ssh:" { v = $2; gsub(/["\047]/, "", v); sub(/^[^@]*@/, "", v); print v; exit }' wp-cli.yml)
    if [[ -n $current && $current != "$alias" ]]; then
-       echo "Error: wp-cli.yml already points @stage at '$current', not '$alias'. Fix it before running stageup."
+       _stage_error "wp-cli.yml already points @stage at '$current', not '$alias'." "Fix it before running stageup."
        return 1
    fi
 }
@@ -287,9 +496,12 @@ _stage_check_wpcli_alias() {
 # Adds the @stage block to wp-cli.yml when it is missing.
 _stage_write_wpcli_alias() {
    local alias=$1
-   grep -q '^@stage:' wp-cli.yml 2>/dev/null && return 0
+   if grep -q '^@stage:' wp-cli.yml 2>/dev/null; then
+       _stage_ok "wp-cli.yml already has @stage"
+       return 0
+   fi
    printf '\n@stage:\n    ssh: %s\n    path: www\n' "$alias" >> wp-cli.yml
-   echo "Added @stage to wp-cli.yml."
+   _stage_ok "Added @stage ($alias) to wp-cli.yml"
 }
 
 # Copies the local site to its @stage site and applies the staging settings. Run from the site root.
@@ -300,10 +512,10 @@ _stage_copy() {
    local code_excludes=(--exclude node_modules --exclude .git --exclude .DS_Store)
    [[ -f rsync-exclude.txt ]] && code_excludes+=(--exclude-from rsync-exclude.txt)
 
+   _stage_step 3 6 "Database" "email blocked first, then the copy"
    # Email is blocked before any real data arrives.
    _stage_block_mail "$alias" || return 1
-
-   echo "Copying the database..."
+   _stage_ok "Email blocked on staging"
    local prefix imported=1
    prefix=$(wp config get table_prefix 2>/dev/null)
    tmp=$(mktemp -d) || return 1
@@ -321,12 +533,15 @@ _stage_copy() {
        ssh "$alias" "rm -f ~/${site}.sql"
    }
    (( imported == 0 )) || return 1
+   _stage_ok "Database imported"
    # Hide the site from search engines straight away, in case a later step fails.
    wp @stage option update blog_public 0 --quiet
    wp @stage search-replace "${site}.localhost" "$host" --all-tables --precise --quiet || return 1
+   _stage_ok "Addresses changed to $host"
+   _stage_step 4 6 "Scrub personal data"
    _stage_scrub "$alias" || return 1
 
-   echo "Copying wp-content..."
+   _stage_step 5 6 "Files" "themes, mu-plugins, plugins and uploads"
    ssh "$alias" "mkdir -p ~/www/wp-content"
    for dir in themes mu-plugins plugins; do
        [[ -d wp-content/$dir ]] || continue
@@ -338,7 +553,7 @@ _stage_copy() {
        rsync "${private[@]}" "wp-content/uploads/" "${alias}:~/www/wp-content/uploads/" || return 1
    fi
 
-   echo "Applying staging settings..."
+   _stage_step 6 6 "Staging settings"
    # keith-newsite turns debugging on for staging domains; the log would sit in public wp-content.
    wp @stage config set WP_DEBUG false --raw --quiet
    wp @stage config set WP_DEBUG_LOG false --raw --quiet
@@ -351,6 +566,7 @@ _stage_copy() {
    wp @stage plugin delete ${=STAGING_PLUGINS_DELETE} 2>/dev/null
    wp @stage rewrite flush --quiet
    ssh "$alias" "cd ~/www/wp-content && find . -type d -exec chmod 755 {} + && find . -type f -exec chmod 644 {} +"
+   _stage_ok "Debugging off, dev plugins removed, hidden from search engines, permissions fixed"
 }
 
 # Deploys the current theme to a specified remote server, either staging or production.
