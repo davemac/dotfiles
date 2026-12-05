@@ -293,6 +293,15 @@ stagedown() {
        refuse-domain-mismatch)
            _stage_error "Account '$user' does not hold $domain (it has: ${info[DOMAINS]})." "Check ~/.ssh/config for $alias."
            return 1 ;;
+       refuse-several-sites)
+           _stage_error "Account '$user' holds more than this site: ${info[DOMAINS]}" "Deleting it would remove them all, so stagedown will not. Remove the account in DirectAdmin if that is what you want."
+           return 1 ;;
+       refuse-not-user)
+           _stage_error "Account '$user' is a DirectAdmin ${info[USERTYPE]:-unknown} account, not a plain user." "Deleting it could remove the accounts under it, so stagedown will not touch it."
+           return 1 ;;
+       refuse-held-elsewhere)
+           _stage_error "Account '$user' does not exist, but $domain belongs to account '${info[OWNER]}'." "The User line for $alias in ~/.ssh/config is out of date, so stagedown will not remove anything."
+           return 1 ;;
        *)
            _stage_error "Could not check account '$user' on Keith." "Is the root alias 'keith' working?"
            return 1 ;;
@@ -304,8 +313,14 @@ stagedown() {
    local ssh_block
    ssh_block=$(_stage_ssh_block "$alias") || return 1
    local_rows+=("d:~/.ssh/config"$'\t'"Host $alias block ($(print -r -- "$ssh_block" | grep -c .) lines)")
+   local remove_stage=0
    if [[ -f wp-cli.yml ]] && grep -q '^@stage:' wp-cli.yml; then
-       local_rows+=("d:wp-cli.yml"$'\t'"@stage block")
+       if _stage_check_wpcli_alias "$alias" 2>/dev/null >/dev/null; then
+           remove_stage=1
+           local_rows+=("d:wp-cli.yml"$'\t'"@stage block")
+       else
+           local_rows+=("d:wp-cli.yml"$'\t'"y:@stage points elsewhere, so it is kept")
+       fi
    fi
    [[ -f $creds.txt ]] && local_rows+=("d:Credentials"$'\t'"~${creds#$HOME}.txt")
    [[ -f $creds.log ]] && local_rows+=("d:Run log"$'\t'"~${creds#$HOME}.log")
@@ -330,18 +345,34 @@ stagedown() {
    if [[ ${info[STATUS]} == ok ]]; then
        _stage_step 1 2 "Delete the account on Keith"
        local result
-       result=$(_stage_keith_account delete "$user" "$domain" "$staging_domain" | grep '^STATUS=')
-       if [[ $result != STATUS=deleted ]]; then
-           _stage_error "Keith did not confirm the deletion (${result#STATUS=})." "Nothing on this Mac was changed. Check DirectAdmin, then run stagedown again."
-           return 1
-       fi
+       local -A del
+       for line in "${(@f)$(_stage_keith_account delete "$user" "$domain" "$staging_domain")}"; do
+           [[ $line == *=* ]] && del[${line%%=*}]=${line#*=}
+       done
+       case ${del[STATUS]} in
+           deleted) ;;
+           still-deleting)
+               _stage_error "DirectAdmin accepted the deletion but the account was still there after two minutes." "Nothing on this Mac was changed. Run stagedown again shortly to finish."
+               return 1 ;;
+           *)
+               _stage_error "Keith did not confirm the deletion (${del[STATUS]:-no answer})." "${del[DETAIL]:-Check DirectAdmin.} Nothing on this Mac was changed."
+               return 1 ;;
+       esac
        _stage_ok "Account $user deleted on Keith"
    fi
 
    _stage_step 2 2 "Remove local entries"
-   _stage_remove_ssh_block "$alias" && _stage_ok "Removed Host $alias from ~/.ssh/config (backup: ~/.ssh/config.stagedown-bak)"
-   if [[ -f wp-cli.yml ]] && grep -q '^@stage:' wp-cli.yml; then
-       awk '/^@stage:/ { skip = 1; next } skip && /^[^ \t]/ { skip = 0 } !skip' wp-cli.yml > wp-cli.yml.tmp && mv wp-cli.yml.tmp wp-cli.yml
+   if ! _stage_remove_ssh_block "$alias"; then
+       _stage_error "Could not remove Host $alias from ~/.ssh/config." "The credentials file was kept. Fix the problem, then run stagedown again to finish."
+       return 1
+   fi
+   _stage_ok "Removed Host $alias from ~/.ssh/config (backup: ~/.ssh/config.stagedown-bak)"
+   if (( remove_stage )); then
+       if ! { awk '/^@stage:/ { skip = 1; next } skip && /^[^ \t]/ { skip = 0 } !skip' wp-cli.yml > wp-cli.yml.tmp && mv wp-cli.yml.tmp wp-cli.yml; }; then
+           rm -f wp-cli.yml.tmp
+           _stage_error "Could not remove @stage from wp-cli.yml." "The credentials file was kept."
+           return 1
+       fi
        _stage_ok "Removed @stage from wp-cli.yml"
    fi
    rm -f "$creds.txt" "$creds.log" && _stage_ok "Deleted the credentials file and run log"
@@ -370,7 +401,19 @@ _stage_keith_account() {
        cat <<'REMOTE'
 users=/usr/local/directadmin/data/users
 [[ $U =~ ^[a-z][a-z0-9]{2,15}$ ]] || { echo STATUS=failed; exit 0; }
-[[ -d $users/$U ]] || { echo STATUS=missing; exit 0; }
+if [[ ! -d $users/$U ]]; then
+    # Before calling the account gone, make sure no other account holds the domain.
+    owner=$(grep -lxF -- "$D" "$users"/*/domains.list 2>/dev/null | head -1)
+    [[ -z $owner ]] && owner=$(grep -lF -- "$D=" "$users"/*/domains/*.pointers 2>/dev/null | head -1)
+    if [[ -n $owner ]]; then
+        owner=${owner#$users/}; echo "OWNER=${owner%%/*}"; echo STATUS=refuse-held-elsewhere
+    else
+        echo STATUS=missing
+    fi
+    exit 0
+fi
+usertype=$(grep '^usertype=' "$users/$U/user.conf" 2>/dev/null | cut -d= -f2-)
+echo "USERTYPE=$usertype"
 doms=$(cat "$users/$U/domains.list" 2>/dev/null)
 ptrs=$(cat "$users/$U"/domains/*.pointers 2>/dev/null | cut -d= -f1)
 echo "DOMAINS=$(echo $doms)"
@@ -379,23 +422,32 @@ echo "SIZE=$(du -sh "/home/$U" 2>/dev/null | cut -f1)"
 echo "DBS=$(mysql --defaults-extra-file=<(da my-cnf) -N -e "SHOW DATABASES LIKE '${U}\_%'" 2>/dev/null | tr '\n' ' ')"
 created=$(grep '^date_created=' "$users/$U/user.conf" 2>/dev/null | cut -d= -f2-)
 echo "CREATED=$created"
+[[ $usertype == user ]] || { echo STATUS=refuse-not-user; exit 0; }
 [[ -n $doms ]] || { echo STATUS=refuse-other-domains; exit 0; }
 for x in $doms $ptrs; do
     case $x in *."$SD") ;; *) echo STATUS=refuse-other-domains; exit 0 ;; esac
 done
-grep -qx "$D" <<<"$doms" || { echo STATUS=refuse-domain-mismatch; exit 0; }
+grep -qxF -- "$D" <<<"$doms" || { echo STATUS=refuse-domain-mismatch; exit 0; }
+[[ $doms == "$D" ]] || { echo STATUS=refuse-several-sites; exit 0; }
 if [[ $MODE != delete ]]; then echo STATUS=ok; exit 0; fi
-curl -s -m 180 -K - >/dev/null <<CFG
+resp=$(curl -s -m 180 -K - <<CFG
 url = "$(da api-url)/CMD_API_SELECT_USERS"
 data-urlencode = "confirmed=Confirm"
 data-urlencode = "delete=yes"
 data-urlencode = "select0=$U"
 CFG
-for i in $(seq 1 30); do
+)
+rc=$?
+for i in $(seq 1 60); do
     [[ -d $users/$U ]] || { echo STATUS=deleted; exit 0; }
     sleep 2
 done
-echo STATUS=failed
+if (( rc )) || [[ $resp == *error=1* ]]; then
+    echo "DETAIL=curl exit $rc, DirectAdmin said: $(echo "$resp" | head -c 300 | tr '\n&' ' ;')"
+    echo STATUS=failed
+else
+    echo STATUS=still-deleting
+fi
 REMOTE
    } | ssh -o ConnectTimeout=15 keith bash -s 2>/dev/null
 }
@@ -407,6 +459,10 @@ _stage_ssh_block() {
    block=$(awk -v h="Host $alias" '$0 == h { on = 1; print; next } on && (/^Host / || /^[ \t]*$/) { exit } on { print }' ~/.ssh/config)
    if [[ -z $block ]]; then
        _stage_error "No 'Host $alias' block found in ~/.ssh/config."
+       return 1
+   fi
+   if (( $(grep -cxF "Host $alias" ~/.ssh/config) > 1 )); then
+       _stage_error "~/.ssh/config has more than one 'Host $alias' block, so stagedown will not edit it." "Remove the one you do not want by hand, then run stagedown again."
        return 1
    fi
    if print -r -- "$block" | tail -n +2 | grep -qviE '^[ \t]*(Hostname|User|Port)[ \t]'; then
@@ -701,8 +757,9 @@ _stage_scrub() {
    _stage_block_mail "$alias" || return 1
    _stage_ok "Email blocked on staging"
    ssh "$alias" "cd ~/www/wp-content/uploads 2>/dev/null && rm -rf $(_stage_private_uploads)"
-   counts=$(wp @stage eval-file - counts < "$script" 2>/dev/null)
-   [[ -n $counts ]] && _stage_scrub_table "$counts"
+   if counts=$(wp @stage eval-file - counts < "$script" 2>/dev/null) && [[ $counts == *users$'\t'* ]]; then
+       _stage_scrub_table "$counts"
+   fi
    wp @stage eval-file - run "${STAGING_DOMAIN:-dmctest.com.au}" < "$script" || return 1
 }
 
@@ -726,7 +783,7 @@ _stage_scrub_table() {
 _stage_scrub_preview() {
    local counts
    counts=$(wp eval-file "$(_stage_wp_dir)/staging-scrub.php" counts 2>/dev/null)
-   if [[ -z $counts ]]; then
+   if (( $? )) || [[ $counts != *users$'\t'* ]]; then
        _stage_warn "Could not count personal data: is the local site working?"
        return 0
    fi
