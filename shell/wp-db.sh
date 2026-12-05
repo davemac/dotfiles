@@ -504,15 +504,19 @@ pushstage() {
    fi
    echo "✅ SSH file transfer connectivity verified"
 
-   wp db export "${current}.sql"
-   rsync "${current}.sql" "${current}-s":~/
-
    # Email stays blocked on staging before any real data arrives.
    _stage_block_mail "${current}-s" || return 1
+
+   wp db export "${current}.sql"
+   rsync "${current}.sql" "${current}-s":~/
+   # The local dump is unscrubbed client data and is no longer needed.
+   rm -f "${current}.sql"
    wp @stage db export backup.sql
+   ssh "${current}-s" "chmod 600 ~/backup.sql"
    wp @stage db reset --yes
 
    wp @stage db import "${current}.sql"
+   ssh "${current}-s" "rm -f ~/${current}.sql"
    load_dotfiles_config 2>/dev/null || true
    local staging_domain="${STAGING_DOMAIN:-dmctest.com.au}"
    local staging_url="https://$current.$staging_domain"

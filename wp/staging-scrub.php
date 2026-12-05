@@ -38,9 +38,14 @@ $dmc_table_exists = static function ( $table ) use ( $wpdb ) {
 	return $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) );
 };
 
-// Runs a prepared query. Identifiers use %i, values %s or %d.
+// Runs a prepared query and stops the whole scrub if it fails, so a partial scrub never reports success.
+// Identifiers use %i, values %s or %d.
 $dmc_q = static function ( $sql, ...$values ) use ( $wpdb ) {
-	return $wpdb->query( $wpdb->prepare( $sql, ...$values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	$result = $wpdb->query( $wpdb->prepare( $sql, ...$values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+	if ( false === $result ) {
+		WP_CLI::error( 'Scrub stopped, staging may still hold personal data. Query failed: ' . $wpdb->last_error );
+	}
+	return $result;
 };
 $dmc_v = static function ( $sql, ...$values ) use ( $wpdb ) {
 	return (int) $wpdb->get_var( $wpdb->prepare( $sql, ...$values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -91,11 +96,14 @@ foreach ( array( 'gf_entry', 'rg_lead', 'wpforms_entries' ) as $dmc_table ) {
 }
 $dmc_flamingo_types = array( 'flamingo_inbound', 'flamingo_contact' );
 $dmc_flamingo       = $dmc_v( 'SELECT COUNT(*) FROM %i WHERE post_type IN (%s,%s)', $wpdb->posts, ...$dmc_flamingo_types );
+$dmc_comments       = $dmc_v( "SELECT COUNT(*) FROM %i WHERE comment_type <> 'order_note' AND user_id NOT IN ({$dmc_keep_ph})", $wpdb->comments, ...$dmc_admins );
+$dmc_notes          = $dmc_v( "SELECT COUNT(*) FROM %i WHERE comment_type = 'order_note'", $wpdb->comments );
 
 $dmc_verb = $dmc_dry ? 'Would' : 'Will';
 WP_CLI::log( sprintf( '  %s anonymise %d non-admin users (%d admins kept).', $dmc_verb, $dmc_users, count( $dmc_admins ) ) );
 WP_CLI::log( sprintf( '  %s anonymise %d WooCommerce orders, refunds and subscriptions.', $dmc_verb, $dmc_orders ) );
 WP_CLI::log( sprintf( '  %s delete %d form entries and %d Flamingo messages and contacts.', $dmc_verb, $dmc_entries, $dmc_flamingo ) );
+WP_CLI::log( sprintf( '  %s anonymise %d comments and reviews, and delete %d order notes.', $dmc_verb, $dmc_comments, $dmc_notes ) );
 
 if ( $dmc_dry ) {
 	return;
@@ -118,7 +126,7 @@ $dmc_q(
 	...$dmc_admins
 );
 $dmc_q(
-	"DELETE FROM %i WHERE user_id NOT IN ({$dmc_keep_ph}) AND meta_key = 'session_tokens'",
+	"DELETE FROM %i WHERE user_id NOT IN ({$dmc_keep_ph}) AND meta_key IN ('session_tokens','_application_passwords')",
 	$wpdb->usermeta,
 	...$dmc_admins
 );
@@ -160,6 +168,16 @@ foreach ( $dmc_entry_tables as $dmc_table ) {
 }
 $dmc_q( 'DELETE pm FROM %i pm JOIN %i p ON p.ID = pm.post_id WHERE p.post_type IN (%s,%s)', $wpdb->postmeta, $wpdb->posts, ...$dmc_flamingo_types );
 $dmc_q( 'DELETE FROM %i WHERE post_type IN (%s,%s)', $wpdb->posts, ...$dmc_flamingo_types );
+
+// Comments and reviews by anyone but an admin keep their text but lose who wrote them.
+$dmc_q(
+	"UPDATE %i SET comment_author = 'Visitor', comment_author_email = '', comment_author_url = '', comment_author_IP = '', comment_agent = '' WHERE comment_type <> 'order_note' AND user_id NOT IN ({$dmc_keep_ph})",
+	$wpdb->comments,
+	...$dmc_admins
+);
+// Order notes often quote customer names and emails, so they are deleted.
+$dmc_q( "DELETE cm FROM %i cm JOIN %i c ON c.comment_ID = cm.comment_id WHERE c.comment_type = 'order_note'", $wpdb->commentmeta, $wpdb->comments );
+$dmc_q( "DELETE FROM %i WHERE comment_type = 'order_note'", $wpdb->comments );
 
 wp_cache_flush();
 WP_CLI::success( 'Personal data scrubbed.' );

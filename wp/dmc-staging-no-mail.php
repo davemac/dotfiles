@@ -18,8 +18,8 @@ if ( 'staging' !== wp_get_environment_type() && ! str_ends_with( $dmc_staging_ho
 }
 
 /*
- * Short-circuits wp_mail(). Plugins that replace wp_mail() with their own (Postmark, Post SMTP)
- * apply this filter too. The last priority makes sure nothing later changes the answer.
+ * Short-circuits wp_mail(). Postmark's and Post SMTP's own wp_mail() apply this filter too
+ * (checked in their code, December 2026). The last priority makes sure nothing later changes the answer.
  */
 add_filter(
 	'pre_wp_mail',
@@ -29,6 +29,24 @@ add_filter(
 	},
 	PHP_INT_MAX,
 	2
+);
+
+/*
+ * Backstop for mailer plugins that send through an HTTP API instead of wp_mail() and PHPMailer.
+ */
+add_filter(
+	'pre_http_request',
+	static function ( $response, $args, $url ) {
+		$host = (string) wp_parse_url( $url, PHP_URL_HOST );
+		$apis = array( 'api.postmarkapp.com', 'api.sendgrid.com', 'api.mailgun.net', 'api.eu.mailgun.net', 'api.brevo.com', 'api.sendinblue.com', 'api.mailjet.com', 'api.sparkpost.com', 'mandrillapp.com', 'api.resend.com', 'api.smtp2go.com', 'api.mailersend.com' );
+		if ( in_array( $host, $apis, true ) || preg_match( '/^email(-smtp)?\.[a-z0-9-]+\.amazonaws\.com$/', $host ) ) {
+			error_log( 'DMC staging: email API request to ' . $host . ' blocked.' );
+			return new WP_Error( 'dmc_staging_no_mail', 'Email is blocked on staging.' );
+		}
+		return $response;
+	},
+	PHP_INT_MAX,
+	3
 );
 
 /*

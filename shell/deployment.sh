@@ -237,14 +237,23 @@ stageup() {
    echo "Update it later with: pushstage"
 }
 
-# Folder holding the staging mail blocker and scrub script (~/dotfiles/wp), resolved through the symlink.
-_STAGE_WP_DIR="${${(%):-%x}:A:h:h}/wp"
+# Prints the folder holding the staging mail blocker and scrub script (~/dotfiles/wp).
+# Worked out on each call, not stored in a variable, because shell snapshots keep functions only.
+_stage_wp_dir() {
+   local shell_dir=$HOME/.shell-functions
+   [[ -e $shell_dir ]] && print -r -- "${shell_dir:A:h}/wp" || print -r -- "$HOME/dotfiles/wp"
+}
 
-# Installs the mu-plugin that stops all email on the @stage site. Argument: SSH alias.
+# Personal files under uploads (form uploads, customer downloads, WooCommerce logs): never sent to staging.
+_stage_private_uploads() { print -r -- gravity_forms wpforms woocommerce_uploads wc-logs; }
+
+# Stops all email on the @stage site: installs the mu-plugin and marks the site as staging, which is
+# what the mu-plugin checks. Run before any real data arrives. Argument: SSH alias.
 _stage_block_mail() {
    local alias=$1
    ssh "$alias" "mkdir -p ~/www/wp-content/mu-plugins" || return 1
-   rsync "$_STAGE_WP_DIR/dmc-staging-no-mail.php" "${alias}:~/www/wp-content/mu-plugins/" >/dev/null || return 1
+   rsync "$(_stage_wp_dir)/dmc-staging-no-mail.php" "${alias}:~/www/wp-content/mu-plugins/" >/dev/null || return 1
+   wp @stage config set WP_ENVIRONMENT_TYPE staging --quiet || return 1
 }
 
 # Blocks email on the @stage site and scrubs personal data from its database: non-admin users and
@@ -255,12 +264,13 @@ _stage_scrub() {
    load_dotfiles_config 2>/dev/null || true
    echo "Blocking email and scrubbing personal data on staging..."
    _stage_block_mail "$alias" || return 1
-   wp @stage eval-file - run "${STAGING_DOMAIN:-dmctest.com.au}" < "$_STAGE_WP_DIR/staging-scrub.php"
+   ssh "$alias" "cd ~/www/wp-content/uploads 2>/dev/null && rm -rf $(_stage_private_uploads)"
+   wp @stage eval-file - run "${STAGING_DOMAIN:-dmctest.com.au}" < "$(_stage_wp_dir)/staging-scrub.php"
 }
 
 # Counts, in the local database, what _stage_scrub would change on staging. Changes nothing.
 _stage_scrub_preview() {
-   wp eval-file "$_STAGE_WP_DIR/staging-scrub.php" dry 2>/dev/null || echo "  (could not count: is the local site working?)"
+   wp eval-file "$(_stage_wp_dir)/staging-scrub.php" dry 2>/dev/null || echo "  (could not count: is the local site working?)"
 }
 
 # Stops when wp-cli.yml already has an @stage alias pointing somewhere other than the given SSH alias.
@@ -290,25 +300,26 @@ _stage_copy() {
    local code_excludes=(--exclude node_modules --exclude .git --exclude .DS_Store)
    [[ -f rsync-exclude.txt ]] && code_excludes+=(--exclude-from rsync-exclude.txt)
 
-   echo "Copying the database..."
-   tmp=$(mktemp -d) || return 1
-   wp db export "$tmp/${site}.sql" --quiet && rsync "$tmp/${site}.sql" "${alias}":~/
-   local copied=$?
-   rm -rf "$tmp"
-   (( copied == 0 )) || return 1
-
    # Email is blocked before any real data arrives.
    _stage_block_mail "$alias" || return 1
 
-   # Match the local table prefix, and empty the staging database so only the local tables remain.
-   local prefix
+   echo "Copying the database..."
+   local prefix imported=1
    prefix=$(wp config get table_prefix 2>/dev/null)
-   [[ -n $prefix ]] && wp @stage config set table_prefix "$prefix" --quiet
-   wp @stage db reset --yes --quiet
-   wp @stage db import "${site}.sql"
-   local imported=$?
-   # The dump holds client data, so it is removed whether or not the import worked.
-   ssh "$alias" "rm -f ~/${site}.sql"
+   tmp=$(mktemp -d) || return 1
+   {
+       wp db export "$tmp/${site}.sql" --quiet &&
+           rsync "$tmp/${site}.sql" "${alias}":~/ >/dev/null &&
+           # Match the local table prefix, and empty the staging database so only the local tables remain.
+           { [[ -z $prefix ]] || wp @stage config set table_prefix "$prefix" --quiet; } &&
+           wp @stage db reset --yes --quiet &&
+           wp @stage db import "${site}.sql" &&
+           imported=0
+   } always {
+       # The dump holds client data, so it is removed here and on the server whatever happened.
+       rm -rf "$tmp"
+       ssh "$alias" "rm -f ~/${site}.sql"
+   }
    (( imported == 0 )) || return 1
    # Hide the site from search engines straight away, in case a later step fails.
    wp @stage option update blog_public 0 --quiet
@@ -322,11 +333,12 @@ _stage_copy() {
        rsync "${code_excludes[@]}" "wp-content/$dir/" "${alias}:~/www/wp-content/$dir/" || return 1
    done
    if [[ -d wp-content/uploads ]]; then
-       rsync "wp-content/uploads/" "${alias}:~/www/wp-content/uploads/" || return 1
+       local private=() d
+       for d in ${=$(_stage_private_uploads)}; do private+=(--exclude "/$d/"); done
+       rsync "${private[@]}" "wp-content/uploads/" "${alias}:~/www/wp-content/uploads/" || return 1
    fi
 
    echo "Applying staging settings..."
-   wp @stage config set WP_ENVIRONMENT_TYPE staging --quiet
    # keith-newsite turns debugging on for staging domains; the log would sit in public wp-content.
    wp @stage config set WP_DEBUG false --raw --quiet
    wp @stage config set WP_DEBUG_LOG false --raw --quiet
