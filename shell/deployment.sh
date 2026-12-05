@@ -13,11 +13,21 @@
 #   - Runs the keith-newsite dry run, asks for confirmation, then creates the account, database,
 #     SSH alias and WordPress install (DNS is covered by the *.dmctest.com.au wildcard)
 #   - Adds @stage to wp-cli.yml, copies the database (URLs rewritten) and wp-content including uploads
-#   - Blocks all email (dmc-staging-no-mail mu-plugin) and scrubs personal data: non-admin users and
-#     WooCommerce orders anonymised, Gravity Forms, Flamingo and WPForms entries deleted
+#   - Blocks all email (dmc-staging-no-mail mu-plugin) and scrubs personal data: non-admin users,
+#     WooCommerce orders and comment authors anonymised; form entries and order notes deleted;
+#     form uploads, customer downloads and WooCommerce logs never copied
 #   - Applies staging settings, removes dev plugins, discourages search engines, prints the link
 #   - --copy-only finishes a run that stopped after the account was created
 #   - Afterwards, pushstage updates the staging database
+#
+# • stagedown [--dry-run]      - Remove a Keith staging site made by stageup
+#   Features:
+#   - Deletes the DirectAdmin account (files, database, certificate) through the root 'keith' alias
+#   - Removes the <site>-s block in ~/.ssh/config (with a backup), @stage in wp-cli.yml and the
+#     keith-newsite credentials file and log
+#   - Refuses any account with a domain outside the staging domain; asks you to type the account name
+#
+# Output: both commands print coloured box tables on a terminal (NO_COLOR turns colour off).
 #
 # • firstdeploy-prod           - Complete initial site deployment to production server
 #   Features:
@@ -138,12 +148,9 @@ stageup() {
    done
 
    # Work from the site root, even when started in the theme folder.
-   local site=${${PWD%%/wp-content*}##*/}
+   local site
+   site=$(_stage_site_root) || return 1
    cd ~/Sites/"$site" || return 1
-   if [[ ! -f wp-config.php ]]; then
-       _stage_error "No wp-config.php in ~/Sites/$site."
-       return 1
-   fi
 
    load_dotfiles_config 2>/dev/null || true
    # Live sites on Keith already own the bare site name as their username, so staging takes <site>stg.
@@ -221,6 +228,204 @@ stageup() {
        return 1
    fi
    _stage_ready "$domain"
+}
+
+# Removes a Keith staging site made by stageup: deletes the DirectAdmin account (its files, database
+# and certificate), then the <site>-s block in ~/.ssh/config, @stage in wp-cli.yml and the
+# keith-newsite credentials file and log.
+#
+# Usage, from ~/Sites/<site> or its theme folder:
+#   stagedown --dry-run      # Shows what would be removed; changes nothing
+#   stagedown                # Shows the same, then asks you to type the account name to confirm
+#
+# Guards: the alias must point at Keith, and every domain on the account must end in the staging
+# domain (dmctest.com.au), so a live site's account is always refused. Deleting the account cannot
+# be undone; staging is only a copy, so nothing is lost that pushstage or stageup cannot rebuild.
+stagedown() {
+   local dry_run=0
+   local usage="Usage: stagedown [--dry-run]"
+   while (( $# )); do
+       case $1 in
+           --dry-run) dry_run=1 ;;
+           -h|--help) print -r -- "$usage"; return 0 ;;
+           *) _stage_error "Unknown option: $1" "$usage"; return 1 ;;
+       esac
+       shift
+   done
+
+   local site
+   site=$(_stage_site_root) || return 1
+   cd ~/Sites/"$site" || return 1
+   load_dotfiles_config 2>/dev/null || true
+   local staging_domain=${STAGING_DOMAIN:-dmctest.com.au}
+   local alias="${site}-s" domain="${site}.${staging_domain}" keith_ip=170.249.199.210
+   local tag=""
+   (( dry_run )) && tag="DRY RUN"
+   _stage_banner "stagedown" "$site  ->  https://$domain" "$tag"
+
+   if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') != "$keith_ip" ]]; then
+       _stage_error "'$alias' is not a Keith staging alias in ~/.ssh/config, so there is nothing for stagedown to remove."
+       return 1
+   fi
+   local user
+   user=$(ssh -G "$alias" 2>/dev/null | awk '$1 == "user" { print $2 }')
+
+   # What is on Keith (read-only).
+   _stage_heading "On Keith" "checked now, nothing changed"
+   local -A info
+   local line
+   for line in "${(@f)$(_stage_keith_account inspect "$user" "$domain" "$staging_domain")}"; do
+       [[ $line == *=* ]] && info[${line%%=*}]=${line#*=}
+   done
+   case ${info[STATUS]} in
+       ok)
+           _stage_table \
+               "d:Account"$'\t'"b:$user" \
+               "d:Domains"$'\t'"${info[DOMAINS]}" \
+               "d:Databases"$'\t'"${info[DBS]:-none}" \
+               "d:Disk used"$'\t'"${info[SIZE]:-unknown}" \
+               "d:Created"$'\t'"${info[CREATED]:-unknown}" ;;
+       missing)
+           _stage_warn "Account '$user' no longer exists on Keith." "Only the local entries below will be removed." ;;
+       refuse-other-domains)
+           _stage_error "Account '$user' has domains outside $staging_domain: ${info[DOMAINS]} ${info[POINTERS]}" "It looks like a live site, so stagedown will not touch it."
+           return 1 ;;
+       refuse-domain-mismatch)
+           _stage_error "Account '$user' does not hold $domain (it has: ${info[DOMAINS]})." "Check ~/.ssh/config for $alias."
+           return 1 ;;
+       *)
+           _stage_error "Could not check account '$user' on Keith." "Is the root alias 'keith' working?"
+           return 1 ;;
+   esac
+
+   # What is on this Mac.
+   local creds=~/.config/keith-newsite/$domain
+   local -a local_rows
+   local ssh_block
+   ssh_block=$(_stage_ssh_block "$alias") || return 1
+   local_rows+=("d:~/.ssh/config"$'\t'"Host $alias block ($(print -r -- "$ssh_block" | grep -c .) lines)")
+   if [[ -f wp-cli.yml ]] && grep -q '^@stage:' wp-cli.yml; then
+       local_rows+=("d:wp-cli.yml"$'\t'"@stage block")
+   fi
+   [[ -f $creds.txt ]] && local_rows+=("d:Credentials"$'\t'"~${creds#$HOME}.txt")
+   [[ -f $creds.log ]] && local_rows+=("d:Run log"$'\t'"~${creds#$HOME}.log")
+   _stage_heading "On this Mac"
+   _stage_table "${local_rows[@]}"
+
+   if (( dry_run )); then
+       _stage_done_dry "Nothing was removed."
+       return 0
+   fi
+
+   local B D G R Y C N; _stage_colours
+   print -r -- ""
+   print -r -- "${R}${B}This deletes https://$domain and everything in it. It cannot be undone.${N}"
+   local answer
+   read "answer?Type the account name (${B}$user${N}) to confirm: "
+   if [[ $answer != "$user" ]]; then
+       _stage_note "Stopped. Nothing was removed."
+       return 1
+   fi
+
+   if [[ ${info[STATUS]} == ok ]]; then
+       _stage_step 1 2 "Delete the account on Keith"
+       local result
+       result=$(_stage_keith_account delete "$user" "$domain" "$staging_domain" | grep '^STATUS=')
+       if [[ $result != STATUS=deleted ]]; then
+           _stage_error "Keith did not confirm the deletion (${result#STATUS=})." "Nothing on this Mac was changed. Check DirectAdmin, then run stagedown again."
+           return 1
+       fi
+       _stage_ok "Account $user deleted on Keith"
+   fi
+
+   _stage_step 2 2 "Remove local entries"
+   _stage_remove_ssh_block "$alias" && _stage_ok "Removed Host $alias from ~/.ssh/config (backup: ~/.ssh/config.stagedown-bak)"
+   if [[ -f wp-cli.yml ]] && grep -q '^@stage:' wp-cli.yml; then
+       awk '/^@stage:/ { skip = 1; next } skip && /^[^ \t]/ { skip = 0 } !skip' wp-cli.yml > wp-cli.yml.tmp && mv wp-cli.yml.tmp wp-cli.yml
+       _stage_ok "Removed @stage from wp-cli.yml"
+   fi
+   rm -f "$creds.txt" "$creds.log" && _stage_ok "Deleted the credentials file and run log"
+
+   print -r -- ""
+   print -r -- "${G}${B}Staging for $site is gone.${N} Run stageup to make it again."
+}
+
+# Prints the site folder name, working from the site root or anywhere inside it.
+_stage_site_root() {
+   local site=${${PWD%%/wp-content*}##*/}
+   if [[ ! -f ~/Sites/$site/wp-config.php ]]; then
+       _stage_error "No wp-config.php in ~/Sites/$site." "Run this from a site folder in ~/Sites."
+       return 1
+   fi
+   print -r -- "$site"
+}
+
+# Inspects or deletes a Keith account as root, over the 'keith' alias. Prints KEY=VALUE lines;
+# STATUS is ok, missing, refuse-other-domains, refuse-domain-mismatch, deleted or failed.
+# Delete only happens after the same domain checks as inspect pass.
+# Arguments: inspect|delete, account, expected domain, staging domain.
+_stage_keith_account() {
+   {
+       printf '%s=%q\n' MODE "$1" U "$2" D "$3" SD "$4"
+       cat <<'REMOTE'
+users=/usr/local/directadmin/data/users
+[[ $U =~ ^[a-z][a-z0-9]{2,15}$ ]] || { echo STATUS=failed; exit 0; }
+[[ -d $users/$U ]] || { echo STATUS=missing; exit 0; }
+doms=$(cat "$users/$U/domains.list" 2>/dev/null)
+ptrs=$(cat "$users/$U"/domains/*.pointers 2>/dev/null | cut -d= -f1)
+echo "DOMAINS=$(echo $doms)"
+echo "POINTERS=$(echo $ptrs)"
+echo "SIZE=$(du -sh "/home/$U" 2>/dev/null | cut -f1)"
+echo "DBS=$(mysql --defaults-extra-file=<(da my-cnf) -N -e "SHOW DATABASES LIKE '${U}\_%'" 2>/dev/null | tr '\n' ' ')"
+created=$(grep '^date_created=' "$users/$U/user.conf" 2>/dev/null | cut -d= -f2-)
+echo "CREATED=$created"
+[[ -n $doms ]] || { echo STATUS=refuse-other-domains; exit 0; }
+for x in $doms $ptrs; do
+    case $x in *."$SD") ;; *) echo STATUS=refuse-other-domains; exit 0 ;; esac
+done
+grep -qx "$D" <<<"$doms" || { echo STATUS=refuse-domain-mismatch; exit 0; }
+if [[ $MODE != delete ]]; then echo STATUS=ok; exit 0; fi
+curl -s -m 180 -K - >/dev/null <<CFG
+url = "$(da api-url)/CMD_API_SELECT_USERS"
+data-urlencode = "confirmed=Confirm"
+data-urlencode = "delete=yes"
+data-urlencode = "select0=$U"
+CFG
+for i in $(seq 1 30); do
+    [[ -d $users/$U ]] || { echo STATUS=deleted; exit 0; }
+    sleep 2
+done
+echo STATUS=failed
+REMOTE
+   } | ssh -o ConnectTimeout=15 keith bash -s 2>/dev/null
+}
+
+# Prints the ~/.ssh/config block for an alias, refusing anything but the plain block keith-newsite
+# writes (Hostname, User and Port lines only). Argument: alias.
+_stage_ssh_block() {
+   local alias=$1 block
+   block=$(awk -v h="Host $alias" '$0 == h { on = 1; print; next } on && (/^Host / || /^[ \t]*$/) { exit } on { print }' ~/.ssh/config)
+   if [[ -z $block ]]; then
+       _stage_error "No 'Host $alias' block found in ~/.ssh/config."
+       return 1
+   fi
+   if print -r -- "$block" | tail -n +2 | grep -qviE '^[ \t]*(Hostname|User|Port)[ \t]'; then
+       _stage_error "The Host $alias block in ~/.ssh/config has extra settings, so stagedown will not edit it." "Remove it by hand, then run stagedown again."
+       return 1
+   fi
+   print -r -- "$block"
+}
+
+# Removes an alias's block (and the blank line after it) from ~/.ssh/config, keeping a backup.
+_stage_remove_ssh_block() {
+   local alias=$1 cfg=~/.ssh/config
+   _stage_ssh_block "$alias" >/dev/null || return 1
+   cp -p "$cfg" "$cfg.stagedown-bak" && chmod 600 "$cfg.stagedown-bak" || return 1
+   awk -v h="Host $alias" '
+       $0 == h { skip = 1; next }
+       skip && /^[ \t]*$/ { skip = 0; next }
+       skip && /^Host / { skip = 0 }
+       !skip' "$cfg" > "$cfg.tmp" && chmod 600 "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
 }
 
 # --- Output helpers for stageup and the staging scrub -------------------------------------------

@@ -9,7 +9,7 @@ dotfiles/
 ├── shell/
 │   ├── cloudflare.sh     # Cloudflare zone management (cf-opt, cf-check)
 │   ├── config.sh         # Global configuration management
-│   ├── deployment.sh      # Staging setup and theme deployment (stageup, firstdeploy-prod, depto)
+│   ├── deployment.sh      # Staging sites and theme deployment (stageup, stagedown, firstdeploy-prod, depto)
 │   ├── git.sh            # Git utilities and branch management
 │   ├── utils.sh          # System utilities and common aliases
 │   ├── wp-core.sh        # WordPress WP-CLI shortcuts and aliases
@@ -18,6 +18,9 @@ dotfiles/
 │   ├── wp-mcp.sh         # AI integration via Model Context Protocol (wp_mcp_add_site, wp_mcp_add_remote_site, wp_mcp_install_remote_plugins, wp_mcp_remove_site, wp_mcp_list_sites)
 │   ├── wp-fleet.sh       # Fleet operations across registered MCP sites (wp_fleet_update, wp_fleet_db_optimise)
 │   └── wp-uploads.sh     # Upload/file sync operations (getups, pushups)
+├── wp/
+│   ├── dmc-staging-no-mail.php  # Staging email blocker, installed in staging's mu-plugins
+│   └── staging-scrub.php        # Personal data scrub, run on staging through WP-CLI
 ├── .gitignore
 └── README.md
 ```
@@ -146,7 +149,7 @@ All database-related functions consolidated:
 **Database Sync Functions:**
 - `pullprod`: Pull production database to local environment (full sync with `--yes`/`-y` flag)
 - `pullstage`: Pull staging database to local environment
-- `pushstage`: Push local database to staging environment
+- `pushstage`: Push local database to staging environment. Blocks email on staging first, then scrubs personal data after the import (see Staging sites below). `--dry-run` shows the scrub counts
 - `pulldb`: Export production database to timestamped local file
 
 **User Management:**
@@ -197,9 +200,37 @@ Multi-site bulk operations that iterate every `wordpress-*` MCP server registere
 - Remote (`http-proxy`) sites are **skipped in v1** — the MCP registry stores HTTP credentials for diagnostics but not the SSH details wp-cli needs. They are recorded in the JSON summary with `status: "skipped"`. v2 plan: a `WP_FLEET_SSH_MAP` in `.dotfiles-config`.
 - JSON shape is a stable contract documented at the top of `wp-fleet.sh`.
 
+### Staging sites (deployment.sh, wp-db.sh, wp/)
+
+Client previews run on Keith at `https://<site>.dmctest.com.au`. Run every command from the site folder or its theme folder.
+
+| Command | What it does |
+|---|---|
+| `stageup --dry-run` | Shows the plan: the Keith account keith-newsite would create, the steps, and the personal data the scrub would change (counted locally). Changes nothing |
+| `stageup` | Creates the Keith account through the keith-newsite skill script (after its dry run and one confirmation), adds `@stage` to `wp-cli.yml`, blocks email, copies the database (URLs rewritten), scrubs personal data, copies themes, mu-plugins, plugins and uploads, applies staging settings and prints the link |
+| `stageup --copy-only` | Finishes a run that stopped after the account was created |
+| `stageup --user NAME` | Picks the Keith username. By default it is the folder name, or `<site>stg` when the live site is also on Keith |
+| `pushstage` | Replaces staging's database with the local one, then blocks email and scrubs again |
+| `stagedown --dry-run` | Shows what would be removed on Keith and on this Mac. Changes nothing |
+| `stagedown` | Deletes the staging account on Keith (files, database, certificate), then the `<site>-s` block in `~/.ssh/config` (backup in `~/.ssh/config.stagedown-bak`), `@stage` in `wp-cli.yml` and the keith-newsite credentials file and log. Asks you to type the account name first |
+
+How staging is protected:
+
+| Protection | How |
+|---|---|
+| No email | `wp/dmc-staging-no-mail.php` goes into staging's mu-plugins, and `WP_ENVIRONMENT_TYPE` is set to `staging`, before any data arrives. It stops `wp_mail()` (`pre_wp_mail`), clears PHPMailer recipients, and blocks common email service APIs (Postmark, SendGrid, Mailgun, Amazon SES and others) |
+| No real personal data | `wp/staging-scrub.php` runs after `stageup` and every `pushstage`: non-admin users, WooCommerce orders (posts and HPOS tables) and comment authors anonymised; Gravity Forms, Flamingo and WPForms entries, order notes and application passwords deleted. Admins are untouched. It refuses to run on anything but a staging site, and stops (and so does `pushstage`) if any query fails |
+| No private files | Form uploads, customer downloads and WooCommerce logs (`gravity_forms`, `wpforms`, `woocommerce_uploads`, `wc-logs` under uploads) are never copied, and are removed on each scrub |
+| Hidden | Search engines discouraged straight after the import; debugging and its log turned off; SEOPress removed (`STAGING_PLUGINS_DELETE`) because its instant indexing and analytics ignore the hidden setting |
+| No dumps left behind | Database dumps are removed locally and on the server whatever happens; `backup.sql` (pushstage's restore point) is readable by the staging account only |
+
+Not covered: payment settings. Live payment keys are copied as they are, so check a shop's payment settings on staging before sending its link. Anything edited on staging is lost on the next `pushstage` (`wp @stage db import backup.sql` restores the previous copy).
+
+`stagedown` only ever acts on an account whose every domain ends in the staging domain, so a live site's account is refused. DNS needs no step: a proxied wildcard `*.dmctest.com.au` record in Cloudflare points every staging name at Keith.
+
+Output uses colour and box tables on a terminal; set `NO_COLOR` to turn colour off.
+
 ### Theme Deployment (deployment.sh)
-Deployment automation:
-- `stageup [--dry-run] [--copy-only] [--user NAME]`: Create a staging site on Keith at `<site>.dmctest.com.au` (via the keith-newsite skill script, after its dry run and a confirmation) and copy the local site to it: database with URLs rewritten, themes, mu-plugins, plugins and uploads. DNS is covered by the `*.dmctest.com.au` wildcard. Staging never sends email (the `wp/dmc-staging-no-mail.php` mu-plugin), and personal data is scrubbed by `wp/staging-scrub.php`: non-admin users, WooCommerce orders and comment authors anonymised; Gravity Forms, Flamingo and WPForms entries and order notes deleted; form uploads, customer downloads and WooCommerce logs never sent. `pushstage` blocks email and scrubs again after every push. If a run stops part way, `stageup --copy-only` finishes the copy. Afterwards `pushstage` updates the database
 - `firstdeploy-prod`: Initial site deployment to production
 - `depto`: Deploy theme files to staging or production
 
@@ -393,7 +424,7 @@ listcmds  # Display comprehensive list of all functions and aliases
     ├── shell/
     │   ├── cloudflare.sh                    # Cloudflare zone management
     │   ├── config.sh                        # Central configuration system
-    │   ├── deployment.sh                    # Theme deployment functions
+    │   ├── deployment.sh                    # Staging sites and theme deployment
     │   ├── git.sh                           # Git utilities
     │   ├── utils.sh                         # System utilities
     │   ├── wp-core.sh                       # WordPress shortcuts
