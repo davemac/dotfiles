@@ -13,6 +13,8 @@
 #   - Runs the keith-newsite dry run, asks for confirmation, then creates the account, database,
 #     SSH alias and WordPress install (DNS is covered by the *.dmctest.com.au wildcard)
 #   - Adds @stage to wp-cli.yml, copies the database (URLs rewritten) and wp-content including uploads
+#   - Blocks all email (dmc-staging-no-mail mu-plugin) and scrubs personal data: non-admin users and
+#     WooCommerce orders anonymised, Gravity Forms, Flamingo and WPForms entries deleted
 #   - Applies staging settings, removes dev plugins, discourages search engines, prints the link
 #   - --copy-only finishes a run that stopped after the account was created
 #   - Afterwards, pushstage updates the staging database
@@ -162,7 +164,9 @@ stageup() {
        fi
        _stage_check_wpcli_alias "$alias" || return 1
        if (( dry_run )); then
-           echo "Would copy $site to https://$domain ($alias). Dry run only: nothing was copied."
+           echo "Would copy $site to https://$domain ($alias), block email and scrub:"
+           _stage_scrub_preview
+           echo "Dry run only: nothing was copied."
            return 0
        fi
        if ! read -q "?Copy $site to https://$domain, replacing its database? [y/N] "; then
@@ -200,9 +204,11 @@ stageup() {
        echo
        echo "Then, on https://$domain:"
        echo "  1. Add @stage ($alias, path www) to wp-cli.yml if missing."
-       echo "  2. Export the local database, import it on staging, replace ${site}.localhost with $domain."
-       echo "  3. Copy themes, mu-plugins, plugins and uploads."
-       echo "  4. Staging settings, remove dev plugins (${STAGING_PLUGINS_DELETE}), discourage search engines, flush permalinks, fix permissions."
+       echo "  2. Block all email, export the local database, import it on staging, replace ${site}.localhost with $domain."
+       echo "  3. Scrub personal data. From the local database:"
+       _stage_scrub_preview
+       echo "  4. Copy themes, mu-plugins, plugins and uploads."
+       echo "  5. Staging settings, remove dev plugins (${STAGING_PLUGINS_DELETE}), discourage search engines, flush permalinks, fix permissions."
        echo "Dry run only: nothing was created or copied."
        return 0
    fi
@@ -229,6 +235,32 @@ stageup() {
    echo
    echo "Staging is ready: https://$domain"
    echo "Update it later with: pushstage"
+}
+
+# Folder holding the staging mail blocker and scrub script (~/dotfiles/wp), resolved through the symlink.
+_STAGE_WP_DIR="${${(%):-%x}:A:h:h}/wp"
+
+# Installs the mu-plugin that stops all email on the @stage site. Argument: SSH alias.
+_stage_block_mail() {
+   local alias=$1
+   ssh "$alias" "mkdir -p ~/www/wp-content/mu-plugins" || return 1
+   rsync "$_STAGE_WP_DIR/dmc-staging-no-mail.php" "${alias}:~/www/wp-content/mu-plugins/" >/dev/null || return 1
+}
+
+# Blocks email on the @stage site and scrubs personal data from its database: non-admin users and
+# WooCommerce orders anonymised, form entries deleted. Run from the site root after the import and
+# URL rewrite. Argument: SSH alias.
+_stage_scrub() {
+   local alias=$1
+   load_dotfiles_config 2>/dev/null || true
+   echo "Blocking email and scrubbing personal data on staging..."
+   _stage_block_mail "$alias" || return 1
+   wp @stage eval-file - run "${STAGING_DOMAIN:-dmctest.com.au}" < "$_STAGE_WP_DIR/staging-scrub.php"
+}
+
+# Counts, in the local database, what _stage_scrub would change on staging. Changes nothing.
+_stage_scrub_preview() {
+   wp eval-file "$_STAGE_WP_DIR/staging-scrub.php" dry 2>/dev/null || echo "  (could not count: is the local site working?)"
 }
 
 # Stops when wp-cli.yml already has an @stage alias pointing somewhere other than the given SSH alias.
@@ -265,6 +297,9 @@ _stage_copy() {
    rm -rf "$tmp"
    (( copied == 0 )) || return 1
 
+   # Email is blocked before any real data arrives.
+   _stage_block_mail "$alias" || return 1
+
    # Match the local table prefix, and empty the staging database so only the local tables remain.
    local prefix
    prefix=$(wp config get table_prefix 2>/dev/null)
@@ -278,6 +313,7 @@ _stage_copy() {
    # Hide the site from search engines straight away, in case a later step fails.
    wp @stage option update blog_public 0 --quiet
    wp @stage search-replace "${site}.localhost" "$host" --all-tables --precise --quiet || return 1
+   _stage_scrub "$alias" || return 1
 
    echo "Copying wp-content..."
    ssh "$alias" "mkdir -p ~/www/wp-content"

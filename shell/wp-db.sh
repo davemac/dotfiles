@@ -446,7 +446,8 @@ pushstage() {
        echo "  3. Backup current staging database"
        echo "  4. Import local database to staging"
        echo "  5. Replace URLs: localhost → staging URLs"
-       echo "  6. Configure plugins for staging environment"
+       echo "  6. Block email and scrub personal data (users, orders anonymised; form entries deleted)"
+       echo "  7. Configure plugins for staging environment"
        echo ""
        echo "REQUIREMENTS:"
        echo "  • @stage alias configured in ~/.wp-cli/config.yml"
@@ -470,6 +471,9 @@ pushstage() {
        
        # Generate dry-run preview
        pushstage_dry_run_preview
+       echo ""
+       echo "Then email is blocked on staging and personal data scrubbed. From the local database:"
+       _stage_scrub_preview
        return 0
    fi
 
@@ -503,6 +507,8 @@ pushstage() {
    wp db export "${current}.sql"
    rsync "${current}.sql" "${current}-s":~/
 
+   # Email stays blocked on staging before any real data arrives.
+   _stage_block_mail "${current}-s" || return 1
    wp @stage db export backup.sql
    wp @stage db reset --yes
 
@@ -511,6 +517,10 @@ pushstage() {
    local staging_domain="${STAGING_DOMAIN:-dmctest.com.au}"
    local staging_url="https://$current.$staging_domain"
    wp @stage search-replace "https://$current.localhost" "$staging_url" --all-tables --precise
+   if ! _stage_scrub "${current}-s"; then
+       echo "❌ Scrubbing failed: staging may hold real personal data. Fix the error above and run pushstage again."
+       return 1
+   fi
 
    wp @stage plugin deactivate ${=STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
    wp @stage option update blog_public 0
