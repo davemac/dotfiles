@@ -357,7 +357,7 @@ _stage_table() {
 # shape it is shown as it is. Arguments: script path, then its arguments.
 _stage_newsite_plan() {
    local newsite=$1; shift
-   local out line preflight=''
+   local out line row preflight=''
    local -i rc inplan=0
    local -a rows
    _stage_heading "Keith account" "planned by keith-newsite, nothing created yet"
@@ -373,15 +373,55 @@ _stage_newsite_plan() {
        [[ $line == Plan ]] && { inplan=1; continue; }
        (( inplan )) || continue
        [[ -z $line ]] && break
-       [[ $line =~ '^  ([A-Za-z]+( [A-Za-z]+)*)  +(.+)$' ]] && rows+=("d:${match[1]}"$'\t'"${match[3]% }")
+       [[ $line =~ '^  ([A-Za-z]+( [A-Za-z]+)*)  +(.+)$' ]] || continue
+       row=$(_stage_newsite_row "${match[1]}" "${match[3]% }")
+       [[ -n $row ]] && rows+=("$row")
    done
    if (( ! $#rows )); then
        print -r -- "$out"
        return 0
    fi
-   [[ -n $preflight ]] && _stage_ok "Free on Keith: $preflight"
+   [[ -n $preflight ]] && _stage_ok "Free on Keith: ${preflight% are free.}"
    _stage_table "${rows[@]}"
-   _stage_note "Debugging is switched on by the install and off again by stageup in step 6."
+}
+
+# Turns one line of keith-newsite's plan into a short table row: label, value, dim detail.
+# Unknown labels are shown as they are. Prints nothing for rows not worth showing.
+# Arguments: label, value.
+_stage_newsite_row() {
+   local label=$1 value=$2 main detail=''
+   local t=$'\t'
+   main=${value%%  *}
+   case $label in
+       'DirectAdmin user')
+           [[ $value =~ 'package ([^,)]+)' ]] && detail="package ${match[1]}"
+           label='Account' ;;
+       Domain)
+           if [[ $value == *'DNS A: none'* || $value != *'DNS A:'* ]]; then
+               detail='y:no DNS record yet'
+           else
+               detail='DNS resolves'
+           fi ;;
+       Database) detail='same-name database user' ;;
+       PHP)
+           [[ $value =~ 'php([0-9])([0-9])' ]] && main="${match[1]}.${match[2]}" ;;
+       'SSH key')
+           # The key fingerprint is left out; only where it is installed matters here.
+           main="~/${${value##*-> }#/home/*/}"
+           detail='your key, for SSH and WP-CLI' ;;
+       Symlink) main="~/${value#/home/*/}"; label='Web root' ;;
+       WordPress)
+           main='fresh install, admin user "admin"'
+           detail='hidden from search, no file editing' ;;
+       Debugging)
+           main='on for the install'
+           detail='y:off again in step 6' ;;
+       SSL) main="Let's Encrypt"; detail='requested automatically' ;;
+       'Local alias') main=${value%% *}; detail='added to ~/.ssh/config' ;;
+       Credentials) main="~${value#$HOME}"; detail='private file' ;;
+       *) main=$value ;;
+   esac
+   print -r -- "d:${label}${t}b:${main}${t}${detail:-d:}"
 }
 
 # Shows what stageup does after the account exists, with the scrub counts from the local database.
