@@ -526,7 +526,7 @@ pushstage() {
        return 1
    fi
 
-   wp @stage plugin deactivate ${=STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
+   _stage_remove_plugins deactivate >/dev/null
    wp @stage option update blog_public 0
 
    cd ~/Sites/"$current"/wp-content/themes/"$current"

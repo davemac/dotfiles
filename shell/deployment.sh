@@ -669,6 +669,27 @@ _stage_newsite_plan() {
    _stage_table "${rows[@]}"
 }
 
+# Deactivates, and with "delete" also deletes, the STAGING_PLUGINS_DELETE plugins on @stage, touching
+# only those installed there, so WP-CLI has nothing to warn about. Prints the names it acted on.
+# Argument: deactivate or delete.
+_stage_remove_plugins() {
+   local mode=$1
+   local -a wanted installed active found
+   wanted=(${=STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress})
+   installed=(${(f)"$(wp @stage plugin list --field=name 2>/dev/null)"})
+   active=(${(f)"$(wp @stage plugin list --status=active,active-network --field=name 2>/dev/null)"})
+   found=(${wanted:*installed})
+   (( $#found )) || return 0
+   local -a to_deactivate=(${found:*active})
+   (( $#to_deactivate )) && wp @stage plugin deactivate "${to_deactivate[@]}" --quiet >/dev/null 2>&1
+   [[ $mode == delete ]] && wp @stage plugin delete "${found[@]}" --quiet >/dev/null 2>&1
+   if [[ $mode == delete ]]; then
+       print -r -- "${(j:, :)found}"
+   else
+       print -r -- "${(j:, :)to_deactivate}"
+   fi
+}
+
 # Tidies keith-newsite's live output: drops its plan (already shown as a table, and it holds the
 # key fingerprint), the pre-flight line and DirectAdmin's task log lines (all kept in its run log).
 _stage_newsite_filter() {
@@ -906,12 +927,12 @@ _stage_copy() {
    wp @stage config set JETPACK_STAGING_MODE true --raw --quiet
    wp @stage config set ACF_PRO_LICENSE "getenv('WP_ACF_PRO_LICENSE')" --raw --quiet
    wp @stage config set GOOGLE_API_KEY "getenv('WP_GOOGLE_API_KEY')" --raw --quiet
-   # The list is split into separate plugin names with ${=...}; zsh does not split unquoted variables.
-   wp @stage plugin deactivate ${=STAGING_PLUGINS_DELETE} 2>/dev/null
-   wp @stage plugin delete ${=STAGING_PLUGINS_DELETE} 2>/dev/null
+   local removed
+   removed=$(_stage_remove_plugins delete)
    wp @stage rewrite flush --quiet
    ssh "$alias" "cd ~/www/wp-content && find . -type d -exec chmod 755 {} + && find . -type f -exec chmod 644 {} +"
-   _stage_ok "Debugging off, dev plugins removed, hidden from search engines, permissions fixed"
+   _stage_ok "Debugging off, hidden from search engines, permissions fixed"
+   _stage_ok "Plugins removed: ${removed:-none of $STAGING_PLUGINS_DELETE were installed}"
 }
 
 # Deploys the current theme to a specified remote server, either staging or production.
