@@ -406,9 +406,16 @@ _stage_newsite_row() {
        PHP)
            [[ $value =~ 'php([0-9])([0-9])' ]] && main="${match[1]}.${match[2]}" ;;
        'SSH key')
-           # The key fingerprint is left out; only where it is installed matters here.
-           main="~/${${value##*-> }#/home/*/}"
-           detail='your key, for SSH and WP-CLI' ;;
+           # Name the local public key by matching its fingerprint; the fingerprint itself is not shown.
+           local fp=${value%% *} pub
+           main='(public key not found in ~/.ssh)'
+           for pub in ~/.ssh/*.pub(N); do
+               if [[ $(ssh-keygen -lf "$pub" 2>/dev/null | cut -d' ' -f2) == "$fp" ]]; then
+                   main="~/.ssh/${pub:t}"
+                   break
+               fi
+           done
+           detail="installed in ~/${${value##*-> }#/home/*/}" ;;
        Symlink) main="~/${value#/home/*/}"; label='Web root' ;;
        WordPress)
            main='fresh install, admin user "admin"'
