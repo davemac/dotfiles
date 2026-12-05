@@ -171,7 +171,8 @@ _pull_db() {
 
     # Get remote URL for search-replace
     message "Getting ${env_label} site URL..."
-    local REMOTE_URL=$(wp "$wp_alias" option get siteurl 2>/dev/null)
+    # PHP notices on the remote can print to stdout, so keep only the URL line.
+    local REMOTE_URL=$(wp "$wp_alias" option get siteurl 2>/dev/null | grep -m1 -E '^https?://')
 
     if [ -z "$REMOTE_URL" ]; then
         error "Failed to get ${env_label} site URL"
@@ -263,8 +264,8 @@ _pull_db() {
 
     # Configure plugins for local development
     message "Configuring plugins for local environment..."
-    wp plugin deactivate ${PROD_PLUGINS_DEACTIVATE:-worker wp-rocket passwords-evolved} 2>/dev/null
-    wp plugin activate ${DEV_PLUGINS_ACTIVATE:-query-monitor acf-theme-code-pro} 2>/dev/null
+    wp plugin deactivate ${=PROD_PLUGINS_DEACTIVATE:-worker wp-rocket passwords-evolved} 2>/dev/null
+    wp plugin activate ${=DEV_PLUGINS_ACTIVATE:-query-monitor acf-theme-code-pro} 2>/dev/null
     wp jetpack module deactivate protect 2>/dev/null
     wp jetpack module deactivate account-protection 2>/dev/null
 
@@ -445,7 +446,8 @@ pushstage() {
        echo "  3. Backup current staging database"
        echo "  4. Import local database to staging"
        echo "  5. Replace URLs: localhost → staging URLs"
-       echo "  6. Configure plugins for staging environment"
+       echo "  6. Block email and scrub personal data (users, orders anonymised; form entries deleted)"
+       echo "  7. Configure plugins for staging environment"
        echo ""
        echo "REQUIREMENTS:"
        echo "  • @stage alias configured in ~/.wp-cli/config.yml"
@@ -469,6 +471,9 @@ pushstage() {
        
        # Generate dry-run preview
        pushstage_dry_run_preview
+       echo ""
+       echo "Then email is blocked on staging and personal data scrubbed. From the local database:"
+       _stage_scrub_preview
        return 0
    fi
 
@@ -499,19 +504,29 @@ pushstage() {
    fi
    echo "✅ SSH file transfer connectivity verified"
 
+   # Email stays blocked on staging before any real data arrives.
+   _stage_block_mail "${current}-s" || return 1
+
    wp db export "${current}.sql"
    rsync "${current}.sql" "${current}-s":~/
-
+   # The local dump is unscrubbed client data and is no longer needed.
+   rm -f "${current}.sql"
    wp @stage db export backup.sql
+   ssh "${current}-s" "chmod 600 ~/backup.sql"
    wp @stage db reset --yes
 
    wp @stage db import "${current}.sql"
+   ssh "${current}-s" "rm -f ~/${current}.sql"
    load_dotfiles_config 2>/dev/null || true
    local staging_domain="${STAGING_DOMAIN:-dmctest.com.au}"
    local staging_url="https://$current.$staging_domain"
    wp @stage search-replace "https://$current.localhost" "$staging_url" --all-tables --precise
+   if ! _stage_scrub "${current}-s"; then
+       echo "❌ Scrubbing failed: staging may hold real personal data. Fix the error above and run pushstage again."
+       return 1
+   fi
 
-   wp @stage plugin deactivate ${STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
+   wp @stage plugin deactivate ${=STAGING_PLUGINS_DELETE:-query-monitor acf-theme-code-pro wp-seopress} 2>/dev/null
    wp @stage option update blog_public 0
 
    cd ~/Sites/"$current"/wp-content/themes/"$current"

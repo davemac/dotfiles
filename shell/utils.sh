@@ -149,7 +149,7 @@ listcmds() {
     echo -e "${BOLD}${YELLOW}Database Operations (wp-db.sh)${NC}"
     echo -e "${GREEN}pullprod${NC}         Pull production database to local environment (--yes to skip prompt)"
     echo -e "${GREEN}pullstage${NC}        Pull staging database to local"
-    echo -e "${GREEN}pushstage${NC}        Push local database to staging (--dry-run available)"
+    echo -e "${GREEN}pushstage${NC}        Push local database to staging, block email, scrub personal data (--dry-run)"
     echo -e "${GREEN}pushstage_dry_run_preview${NC} Preview pushstage operation changes"
     echo -e "${GREEN}dmcweb${NC}           Update admin password to configured dev password"
     echo -e "${GREEN}update-wc-db${NC}     Update WooCommerce on multiple hosts"
@@ -190,7 +190,8 @@ listcmds() {
 
     # Theme Deployment
     echo -e "${BOLD}${YELLOW}Theme Deployment (deployment.sh)${NC}"
-    echo -e "${GREEN}firstdeploy${NC}      Initial site deployment to staging"
+    echo -e "${GREEN}stageup${NC}          Create a Keith staging site and copy the local site to it (--dry-run)"
+    echo -e "${GREEN}stagedown${NC}        Remove a Keith staging site and its local entries (--dry-run)"
     echo -e "${GREEN}firstdeploy-prod${NC} Initial site deployment to production"
     echo -e "${GREEN}depto${NC}            Deploy theme files to staging or production"
     echo ""

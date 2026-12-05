@@ -31,6 +31,25 @@ Every function that needs configuration calls `load_dotfiles_config 2>/dev/null 
 
 Remote servers use short SSH aliases (e.g. `aquacorp-l`, `toshiba-l`, `pelican-l`). These are defined in `~/.ssh/config`, not in this repo. The `-l` suffix typically indicates a live/production server.
 
+## Staging Sites
+
+`stageup`, `stagedown` (deployment.sh) and `pushstage` (wp-db.sh) manage client preview sites on Keith at `<site>.dmctest.com.au`. The README's "Staging sites" section lists what each does and how staging is protected.
+
+| Piece | Where |
+|---|---|
+| Account creation | `~/.claude/skills/keith-newsite/scripts/keith-newsite.zsh`, called by `stageup` (dry run, confirmation, real run) |
+| Email blocker | `wp/dmc-staging-no-mail.php`, copied into staging's mu-plugins by `_stage_block_mail` |
+| Personal data scrub | `wp/staging-scrub.php`, piped to `wp @stage eval-file -` by `_stage_scrub` (modes: `dry`, `counts`, `run`) |
+| Account deletion | `_stage_keith_account`, run as root over the `keith` alias (DirectAdmin `CMD_API_SELECT_USERS`) |
+| Output | `_stage_*` helpers: banner, numbered steps, `_stage_table` box tables |
+
+Gotchas:
+
+- Shell snapshots (Claude Code) keep functions but drop plain variables, so the `_stage_*` helpers set colours and find `~/dotfiles/wp` on every call rather than in globals.
+- Email must be blocked, and `WP_ENVIRONMENT_TYPE` set to `staging`, before any real database reaches staging: the mu-plugin only acts on staging sites.
+- `stagedown` deletes only a plain `user` account whose single domain is `<site>.<staging domain>`; live accounts can share a plain name with staging ones (`speech` is staging, `speechsounds` is live). If the alias's user is missing on Keith it checks no other account holds the domain before touching local files.
+- Lists such as `STAGING_PLUGINS_DELETE` must be split with `${=VAR}`: zsh does not split unquoted variables.
+
 ## Conventions
 
 - All shell scripts are zsh, not bash
