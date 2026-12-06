@@ -33,7 +33,7 @@ Remote servers use short SSH aliases (e.g. `aquacorp-l`, `toshiba-l`, `pelican-l
 
 ## Staging Sites
 
-`stageup`, `stagedown` (deployment.sh) and `pushstage` (wp-db.sh) manage client preview sites on Keith at `<site>.dmctest.com.au`. The README's "Staging sites" section lists what each does and how staging is protected.
+`stageup`, `pushstage` and `stagedown` (deployment.sh) manage client preview sites on Keith at `<site>.dmctest.com.au`. The README's "Staging sites" section lists what each does and how staging is protected.
 
 | Piece | Where |
 |---|---|
@@ -41,6 +41,7 @@ Remote servers use short SSH aliases (e.g. `aquacorp-l`, `toshiba-l`, `pelican-l
 | Email blocker | `wp/dmc-staging-no-mail.php`, copied into staging's mu-plugins by `_stage_block_mail` |
 | Personal data scrub | `wp/staging-scrub.php`, piped to `wp @stage eval-file -` by `_stage_scrub` (modes: `dry`, `counts`, `run`) |
 | Account deletion | `_stage_keith_account`, run as root over the `keith` alias (DirectAdmin `CMD_API_SELECT_USERS`) |
+| Copy steps | `_stage_push_db`, `_stage_push_code`, `_stage_push_files` and `_stage_settings`, shared by `stageup` (all four through `_stage_copy`) and `pushstage` (code by default) |
 | Output | `_stage_*` helpers: banner, numbered steps, `_stage_table` box tables |
 
 Gotchas:
@@ -48,6 +49,8 @@ Gotchas:
 - Shell snapshots (Claude Code) keep functions but drop plain variables, so the `_stage_*` helpers set colours and find `~/dotfiles/wp` on every call rather than in globals.
 - Email must be blocked, and `WP_ENVIRONMENT_TYPE` set to `staging`, before any real database reaches staging: the mu-plugin only acts on staging sites.
 - `stagedown` deletes only a plain `user` account whose single domain is `<site>.<staging domain>`; live accounts can share a plain name with staging ones (`speech` is staging, `speechsounds` is live). If the alias's user is missing on Keith it checks no other account holds the domain before touching local files.
+- DirectAdmin stopped writing `AllowUsers` lines to Keith's sshd_config in 1.710 (Keith updated on 3 December 2026). keith-newsite now adds the line for each new account and `stagedown` removes it; both back up sshd_config to `/root` and reload sshd only after `sshd -t` passes.
+- keith-newsite installs `~/.ssh/id_ed25519.pub`. The old `id_rsa` was retired from Keith on 4 December 2026.
 - Lists such as `STAGING_PLUGINS_DELETE` must be split with `${=VAR}`: zsh does not split unquoted variables.
 
 ## Conventions
