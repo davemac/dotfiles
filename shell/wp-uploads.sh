@@ -39,7 +39,7 @@
 #   a PDF added on live will not come down with getups, and one added locally will not go up
 #   with pushups. Before 5 December 2026 a word-splitting bug meant the list was ignored and
 #   everything was copied. Set UPLOAD_EXCLUDES="" in .dotfiles-config to copy everything.
-#   stageup does not use this list: its first copy to staging sends every upload.
+#   stageup and pushstage --all do not use this list: they send every upload except private folders.
 # • Supports SSH timeout configuration via SSH_TIMEOUT
 # • Auto-detects WordPress root and uploads directory structure
 #

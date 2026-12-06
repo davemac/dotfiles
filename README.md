@@ -165,7 +165,7 @@ All database-related functions consolidated:
 File sync operations between environments:
 - `getups`: Sync WordPress uploads directory from remote (`l`/`s`, `-week`/`-latest`)
 - `pushups`: Push uploads to remote server (`-auto`, `-target`)
-- Both skip files matching `UPLOAD_EXCLUDES` (default `*.pdf *.docx *.zip`) in either direction, so client PDFs, Word files and ZIPs are not synced. This took effect on 5 December 2026, when a word-splitting bug that ignored the list was fixed. Set `UPLOAD_EXCLUDES=""` in `.dotfiles-config` to copy everything. `stageup` does not use the list
+- Both skip files matching `UPLOAD_EXCLUDES` (default `*.pdf *.docx *.zip`) in either direction, so client PDFs, Word files and ZIPs are not synced. This took effect on 5 December 2026, when a word-splitting bug that ignored the list was fixed. Set `UPLOAD_EXCLUDES=""` in `.dotfiles-config` to copy everything. `stageup` and `pushstage --all` do not use the list
 
 ### Diagnostics and Troubleshooting (wp-diagnostics.sh)
 Tools for debugging WordPress issues:
@@ -206,12 +206,12 @@ Client previews run on Keith at `https://<site>.dmctest.com.au`. Run every comma
 | Command | What it does |
 |---|---|
 | `stageup --dry-run` | Shows the plan: the Keith account keith-newsite would create, the steps, and the personal data the scrub would change (counted locally). Changes nothing |
-| `stageup` | Creates the Keith account through the keith-newsite skill script (after its dry run and one confirmation), adds `@stage` to `wp-cli.yml`, blocks email, copies the database (URLs rewritten), scrubs personal data, copies themes, mu-plugins, plugins and uploads, applies staging settings and prints the link |
+| `stageup` | Creates the Keith account through the keith-newsite skill script (after its dry run and one confirmation), adds `@stage` to `wp-cli.yml`, builds the theme, blocks email, copies the database (URLs rewritten), scrubs personal data, copies themes, mu-plugins, plugins and uploads, applies staging settings and prints the link |
 | `stageup --user NAME` | Picks the Keith username. By default it is the folder name, or `<site>stg` when the live site is also on Keith |
-| `pushstage` | Builds the theme, then copies the site's own themes and mu-plugins (the folders tracked in git), mirrored so deleted files go too. Never touches the database |
-| `pushstage --db` | Also replaces staging's database with the local one (asks first; the old one is kept in `~/backup.sql`), then blocks email and scrubs again |
+| `pushstage` | Builds the theme, then copies the site's own themes and mu-plugins (folders tracked in git, or with their own repository), mirrored so deleted files go too. With no git, every theme and mu-plugin is copied and nothing is deleted. Stops before sending if the build fails or the theme has no `node_modules`. Never touches the database |
+| `pushstage --db` | Also replaces staging's database with the local one (asks first; the old one is kept in `~/backup.sql`, and a retry after a failed push keeps that backup), then blocks email and scrubs again |
 | `pushstage --all` | Database, code, plugins, uploads and any other themes, like `stageup`. Also finishes a `stageup` that stopped after creating the account |
-| `pushstage --dry-run` | Lists the code files that would change; with `--db` or `--all` also the personal data the scrub would change. Sends nothing |
+| `pushstage --dry-run` | Lists the code files that would change; with `--db` or `--all` also the personal data the scrub would change. Does not run the build. Sends nothing |
 | `stagedown --dry-run` | Shows what would be removed on Keith and on this Mac. Changes nothing |
 | `stagedown` | Deletes the staging account on Keith (files, database, certificate) and its `AllowUsers` line in Keith's sshd_config, then the `<site>-s` block in `~/.ssh/config` (backup in `~/.ssh/config.stagedown-bak`), `@stage` in `wp-cli.yml` and the keith-newsite credentials file and log. Asks you to type the account name first |
 
