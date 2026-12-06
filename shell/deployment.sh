@@ -8,7 +8,7 @@
 # ============================================================================
 #
 # Initial Deployment Functions:
-# • stageup [--dry-run] [--copy-only] [--user NAME] - Create a staging site on Keith and copy the local site to it
+# • stageup [--dry-run] [--user NAME] - Create a staging site on Keith and copy the local site to it
 #   Features:
 #   - Runs the keith-newsite dry run, asks for confirmation, then creates the account, database,
 #     SSH alias and WordPress install (DNS is covered by the *.dmctest.com.au wildcard)
@@ -17,8 +17,12 @@
 #     WooCommerce orders and comment authors anonymised; form entries and order notes deleted;
 #     form uploads, customer downloads and WooCommerce logs never copied
 #   - Applies staging settings, removes dev plugins, discourages search engines, prints the link
-#   - --copy-only finishes a run that stopped after the account was created
-#   - Afterwards, pushstage updates the staging database
+#   - pushstage --all finishes a run that stopped after the account was created
+#
+# • pushstage [--db | --all] [--dry-run] - Send local changes to the staging site
+#   - Default: build the theme, copy themes and mu-plugins; the database is never touched
+#   - --db also replaces the staging database (asks first; old one kept in ~/backup.sql)
+#   - --all copies database, code, plugins and uploads, like stageup
 #
 # • stagedown [--dry-run]      - Remove a Keith staging site made by stageup
 #   Features:
@@ -120,7 +124,7 @@ PHP
 #   stageup                  # Dry run of the Keith account, confirm, create, copy, print the link
 #   stageup --dry-run        # Checks and plan only; nothing is created or copied
 #   stageup --user <name>    # Keith username when the folder name is not 3-16 lowercase letters/digits
-#   stageup --copy-only      # Staging account already exists (an earlier run stopped part way): copy only
+#   pushstage --all          # Staging account already exists (an earlier stageup stopped part way): copy everything
 #
 # The Keith username is the site folder name, or <site>stg when the live site (<site>-l) is on Keith,
 # because the live account already owns the bare name. The address is always <site>.dmctest.com.au.
@@ -128,14 +132,13 @@ PHP
 # DNS needs no step: *.dmctest.com.au is a proxied wildcard pointing at Keith (added 5 December 2026).
 # The Keith account, database, PHP, SSH key, ~/.ssh/config alias and WordPress install come from the
 # keith-newsite skill script, which also writes wp-config.php, so no credentials are asked for here.
-# After this, `pushstage` updates the staging database as before.
+# After this, `pushstage` sends code changes (add --db or --all for the database).
 stageup() {
-   local dry_run=0 copy_only=0 user=""
-   local usage="Usage: stageup [--dry-run] [--copy-only] [--user <keith-username>]"
+   local dry_run=0 user=""
+   local usage="Usage: stageup [--dry-run] [--user <keith-username>]"
    while (( $# )); do
        case $1 in
            --dry-run) dry_run=1 ;;
-           --copy-only) copy_only=1 ;;
            --user)
                if (( $# < 2 )) || [[ $2 == -* ]]; then
                    _stage_error "--user needs a name." "$usage"
@@ -166,26 +169,6 @@ stageup() {
    local tag=""
    (( dry_run )) && tag="DRY RUN"
 
-   # Finish an earlier run that created the account but stopped before or during the copy.
-   if (( copy_only )); then
-       _stage_banner "stageup --copy-only" "$site  ->  https://$domain" "$tag"
-       if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') == "$alias" ]]; then
-           _stage_error "'$alias' is not in ~/.ssh/config, so there is no staging account to copy to." "Run stageup without --copy-only."
-           return 1
-       fi
-       _stage_check_wpcli_alias "$alias" || return 1
-       if (( dry_run )); then
-           _stage_plan_steps "$site" "$alias" "$domain"
-           _stage_done_dry "Nothing was copied."
-           return 0
-       fi
-       _stage_confirm "Copy $site to https://$domain, replacing its database?" || { _stage_note "Stopped. Nothing was copied."; return 1; }
-       _stage_write_wpcli_alias "$alias"
-       _stage_copy "$site" "$alias" "$domain" || return 1
-       _stage_ready "$domain"
-       return 0
-   fi
-
    _stage_banner "stageup" "$site  ->  https://$domain" "$tag"
    _stage_table \
        "d:Local site"$'\t'"~/Sites/$site  ($site.localhost)" \
@@ -202,7 +185,7 @@ stageup() {
        return 1
    fi
    if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') != "$alias" ]]; then
-       _stage_warn "Staging already exists: '$alias' is in ~/.ssh/config." "Use pushstage to update the database, or stageup --copy-only if an earlier stageup stopped before copying the site."
+       _stage_warn "Staging already exists: '$alias' is in ~/.ssh/config." "Use pushstage to send changes, or pushstage --all if an earlier stageup stopped before copying the site."
        return 1
    fi
    _stage_check_wpcli_alias "$alias" || return 1
@@ -222,13 +205,13 @@ stageup() {
    if (( pipestatus[1] )); then
        _stage_error "keith-newsite stopped." \
            "If it says to re-run with --resume: ${newsite/#$HOME/~} --resume --alias $alias $user $domain" \
-           "Then finish with: stageup --copy-only"
+           "Then finish with: pushstage --all"
        return 1
    fi
    _stage_step 2 6 "wp-cli.yml"
    _stage_write_wpcli_alias "$alias"
-   if ! _stage_copy "$site" "$alias" "$domain"; then
-       _stage_error "The copy stopped." "Fix the error above, then run: stageup --copy-only"
+   if ! _stage_copy "$site" "$alias" "$domain" 3; then
+       _stage_error "The copy stopped." "Fix the error above, then run: pushstage --all"
        return 1
    fi
    _stage_ready "$domain"
@@ -758,9 +741,9 @@ _stage_plan_steps() {
        "Step"$'\t'"What happens" \
        "1"$'\t'"Create the Keith account above" \
        "2"$'\t'"Add @stage ($alias, path www) to wp-cli.yml if it is missing" \
-       "3"$'\t'"g:Block all email, then copy the local database across and change $site.localhost to $host" \
-       "4"$'\t'"g:Scrub personal data (counts below)" \
-       "5"$'\t'"Copy themes, mu-plugins, plugins and uploads (form uploads, customer downloads and WooCommerce logs left out)" \
+       "3"$'\t'"g:Block all email, copy the local database across, change $site.localhost to $host and scrub personal data (counts below)" \
+       "4"$'\t'"Build the theme, then copy themes and mu-plugins" \
+       "5"$'\t'"Copy plugins and uploads (form uploads, customer downloads and WooCommerce logs left out)" \
        "6"$'\t'"Staging settings, debugging off, remove ${STAGING_PLUGINS_DELETE:-dev plugins}, hide from search engines, flush permalinks, fix permissions"
    _stage_scrub_preview
 }
@@ -779,9 +762,9 @@ _stage_ready() {
    print -r -- "${G}${B}Staging is ready:${N} ${G}https://$1${N}"
    _stage_table --header \
        "Next time"$'\t'"Command" \
-       "Database changes"$'\t'"pushstage" \
-       "Theme changes"$'\t'"depto -auto" \
-       "New images"$'\t'"pushups -auto" \
+       "Code changes"$'\t'"pushstage" \
+       "Database too"$'\t'"pushstage --db" \
+       "Everything, with uploads"$'\t'"pushstage --all" \
        "y:Shop? Payments"$'\t'"y:Check payment settings on staging before sending the link"
 }
 
@@ -854,7 +837,7 @@ _stage_check_wpcli_alias() {
    [[ -f wp-cli.yml ]] || return 0
    current=$(awk '/^@stage:/ { s = 1; next } s && /^[^ ]/ { s = 0 } s && $1 == "ssh:" { v = $2; gsub(/["\047]/, "", v); sub(/^[^@]*@/, "", v); print v; exit }' wp-cli.yml)
    if [[ -n $current && $current != "$alias" ]]; then
-       _stage_error "wp-cli.yml already points @stage at '$current', not '$alias'." "Fix it before running stageup."
+       _stage_error "wp-cli.yml already points @stage at '$current', not '$alias'." "Fix it, then try again."
        return 1
    fi
 }
@@ -870,69 +853,271 @@ _stage_write_wpcli_alias() {
    _stage_ok "Added @stage ($alias) to wp-cli.yml"
 }
 
-# Copies the local site to its @stage site and applies the staging settings. Run from the site root.
-# Arguments: site folder name, SSH alias, staging host name.
-_stage_copy() {
-   local site=$1 alias=$2 host=$3
-   local tmp dir
-   local code_excludes=(--exclude node_modules --exclude .git --exclude .DS_Store)
-   [[ -f rsync-exclude.txt ]] && code_excludes+=(--exclude-from rsync-exclude.txt)
+# Rsync exclusions for site code: build tooling, git data and Finder files, plus the site's own
+# rsync-exclude.txt when it has one. Run from the site root. Sets reply.
+_stage_code_excludes() {
+   reply=(--exclude node_modules --exclude .git --exclude .DS_Store)
+   [[ -f rsync-exclude.txt ]] && reply+=(--exclude-from rsync-exclude.txt)
+   return 0
+}
 
-   _stage_step 3 6 "Database" "email blocked first, then the copy"
-   # Email is blocked before any real data arrives.
+# Runs the production build (npm run build) in each of the site's own themes that has one, so staging
+# gets current assets. Stops when one cannot be built: mirroring a theme with no compiled assets
+# would delete staging's. Run from the site root.
+_stage_build() {
+   local dir REPLY
+   local -a reply
+   _stage_code_dirs
+   for dir in $reply; do
+       [[ $dir == wp-content/themes/* ]] && grep -q '"build":' "$dir/package.json" 2>/dev/null || continue
+       if [[ ! -d $dir/node_modules ]]; then
+           # Without git every installed theme is listed and nothing is deleted, so carry on.
+           [[ $REPLY == all ]] && continue
+           _stage_error "${dir:t} cannot be built: it has no node_modules. Nothing was sent." "Run npm install in $dir first."
+           return 1
+       fi
+       if ! ( cd "$dir" && npm run build >/dev/null 2>&1 ); then
+           _stage_error "The ${dir:t} build failed. Nothing was sent." "Run npm run build in $dir to see why."
+           return 1
+       fi
+       _stage_ok "Built ${dir:t}"
+   done
+}
+
+# The theme and mu-plugin folders holding the site's own code: those tracked in git or holding their
+# own repository, or every one when there are none. Run from the site root.
+# Sets reply (wp-content/themes/<name>) and REPLY to git or all.
+_stage_code_dirs() {
+   local -a repos
+   REPLY=git
+   repos=(wp-content/{themes,mu-plugins}/*/.git(N:h))
+   reply=(${(f)"$(git -C wp-content ls-files -- themes mu-plugins 2>/dev/null | awk -F/ 'NF > 2 { print "wp-content/" $1 "/" $2 }' | sort -u)"} $repos)
+   reply=(${(u)^reply}(N/))
+   (( $#reply )) && return 0
+   REPLY=all
+   reply=(wp-content/{themes,mu-plugins}/*(N/))
+}
+
+# Copies the site's own theme and mu-plugin folders (_stage_code_dirs) to staging. Folders tracked in
+# git are mirrored, so files removed locally go there too; without git nothing is deleted, as the
+# folders may include themes that differ on staging. Loose mu-plugin files are copied without deleting anything, which
+# keeps staging's email blocker. Run from the site root.
+# Arguments: SSH alias, then -n to list what would change instead of copying.
+_stage_push_code() {
+   local alias=$1 dir REPLY
+   local -a reply opts dirs mirror
+   _stage_code_dirs; dirs=($reply)
+   [[ $REPLY == git ]] && mirror=(--delete)
+   _stage_code_excludes
+   opts=(-az "${reply[@]}")
+   [[ $2 == -n ]] && opts+=(-n -v)
+   for dir in $dirs; do
+       if [[ $2 == -n ]]; then
+           _stage_note "${dir#wp-content/}"
+           command rsync "${opts[@]}" "${mirror[@]}" "$dir/" "${alias}:~/www/$dir/" | _stage_rsync_list
+           (( pipestatus[1] == 0 )) || { _stage_error "Could not compare ${dir#wp-content/} with staging."; return 1; }
+       else
+           command rsync "${opts[@]}" "${mirror[@]}" "$dir/" "${alias}:~/www/$dir/" >/dev/null || return 1
+       fi
+   done
+   local -a loose=(wp-content/mu-plugins/*(N.))
+   (( $#loose )) || return 0
+   if [[ $2 == -n ]]; then
+       _stage_note "mu-plugins (loose files)"
+       command rsync "${opts[@]}" "${loose[@]}" "${alias}:~/www/wp-content/mu-plugins/" | _stage_rsync_list
+       (( pipestatus[1] == 0 )) || { _stage_error "Could not compare mu-plugins with staging."; return 1; }
+   else
+       command rsync "${opts[@]}" "${loose[@]}" "${alias}:~/www/wp-content/mu-plugins/" >/dev/null
+   fi
+}
+
+# Filters rsync -n -v output down to the files that would change, indented; says so when none would.
+_stage_rsync_list() {
+   awk '/^(Transfer starting|sent |total size|created directory)/ || /^[ \t]*$/ || /\/$/ { next } { n++; print "    " $0 } END { if (!n) print "    no files to send or delete" }'
+}
+
+# Copies plugins, uploads and every theme and mu-plugin folder to staging, without deleting anything
+# there (parent themes come across this way). Form uploads, customer downloads and WooCommerce logs
+# are left out. Run from the site root. Argument: SSH alias.
+_stage_push_files() {
+   local alias=$1 dir d
+   local -a reply private
+   _stage_code_excludes
+   for dir in themes mu-plugins plugins; do
+       [[ -d wp-content/$dir ]] || continue
+       rsync "${reply[@]}" "wp-content/$dir/" "${alias}:~/www/wp-content/$dir/" || return 1
+   done
+   [[ -d wp-content/uploads ]] || return 0
+   for d in ${=$(_stage_private_uploads)}; do
+       private+=(--exclude "/$d/")
+   done
+   rsync "${private[@]}" "wp-content/uploads/" "${alias}:~/www/wp-content/uploads/"
+}
+
+# Replaces the staging database with the local one. Email is blocked before any data arrives, the
+# old staging database is kept in ~/backup.sql (owner only, outside the web root), addresses change
+# to the staging host and personal data is scrubbed. Dumps are removed whatever happens.
+# ~/.stage-push-unfinished marks a push in progress, so a retry keeps the backup from before it.
+# Run from the site root. Arguments: site folder name, SSH alias, staging host name.
+_stage_push_db() {
+   local site=$1 alias=$2 host=$3
+   local tmp prefix imported=1
    _stage_block_mail "$alias" || return 1
    _stage_ok "Email blocked on staging"
-   local prefix imported=1
    prefix=$(wp config get table_prefix 2>/dev/null)
    tmp=$(mktemp -d) || return 1
    {
        wp db export "$tmp/${site}.sql" --quiet &&
-           rsync "$tmp/${site}.sql" "${alias}":~/ >/dev/null &&
-           # Match the local table prefix, and empty the staging database so only the local tables remain.
-           { [[ -z $prefix ]] || wp @stage config set table_prefix "$prefix" --quiet; } &&
+           command rsync -az "$tmp/${site}.sql" "${alias}":~/ &&
+           { ssh "$alias" "test -e ~/.stage-push-unfinished" ||
+               { wp @stage db export backup.sql --quiet && ssh "$alias" "chmod 600 ~/backup.sql && touch ~/.stage-push-unfinished" } } &&
+           { [[ -z $prefix ]] || wp @stage config set table_prefix "$prefix" --quiet } &&
            wp @stage db reset --yes --quiet &&
-           wp @stage db import "${site}.sql" &&
+           wp @stage db import "${site}.sql" --quiet &&
            imported=0
    } always {
-       # The dump holds client data, so it is removed here and on the server whatever happened.
        rm -rf "$tmp"
        ssh "$alias" "rm -f ~/${site}.sql"
    }
-   (( imported == 0 )) || return 1
-   _stage_ok "Database imported"
-   # Hide the site from search engines straight away, in case a later step fails.
-   wp @stage option update blog_public 0 --quiet
-   wp @stage search-replace "${site}.localhost" "$host" --all-tables --precise --quiet || return 1
-   _stage_ok "Addresses changed to $host"
-   _stage_step 4 6 "Scrub personal data"
-   _stage_scrub "$alias" || return 1
-
-   _stage_step 5 6 "Files" "themes, mu-plugins, plugins and uploads"
-   ssh "$alias" "mkdir -p ~/www/wp-content"
-   for dir in themes mu-plugins plugins; do
-       [[ -d wp-content/$dir ]] || continue
-       rsync "${code_excludes[@]}" "wp-content/$dir/" "${alias}:~/www/wp-content/$dir/" || return 1
-   done
-   if [[ -d wp-content/uploads ]]; then
-       local private=() d
-       for d in ${=$(_stage_private_uploads)}; do private+=(--exclude "/$d/"); done
-       rsync "${private[@]}" "wp-content/uploads/" "${alias}:~/www/wp-content/uploads/" || return 1
+   if (( imported )); then
+       _stage_error "The database copy stopped, so staging may be empty or hold real personal data." "Fix the error above and run pushstage --db again now."
+       return 1
    fi
+   _stage_ok "Database imported (the one it replaced is in ~/backup.sql on staging)"
+   wp @stage option update blog_public 0 --quiet
+   if ! { wp @stage search-replace "${site}.localhost" "$host" --all-tables --precise --quiet &&
+       _stage_ok "Addresses changed to $host" && _stage_scrub "$alias" }; then
+       _stage_error "Staging may hold real personal data: the scrub did not finish." "Fix the error above and run pushstage --db again now."
+       return 1
+   fi
+   ssh "$alias" "rm -f ~/.stage-push-unfinished"
+}
 
-   _stage_step 6 6 "Staging settings"
-   # keith-newsite turns debugging on for staging domains; the log would sit in public wp-content.
+# Applies the staging settings: debugging off, licence keys from the environment, dev plugins
+# removed, permalinks flushed, permissions fixed. Safe to run again. Argument: SSH alias.
+_stage_settings() {
+   local alias=$1 removed
    wp @stage config set WP_DEBUG false --raw --quiet
    wp @stage config set WP_DEBUG_LOG false --raw --quiet
    wp @stage config set WP_DEBUG_DISPLAY false --raw --quiet
    wp @stage config set JETPACK_STAGING_MODE true --raw --quiet
    wp @stage config set ACF_PRO_LICENSE "getenv('WP_ACF_PRO_LICENSE')" --raw --quiet
    wp @stage config set GOOGLE_API_KEY "getenv('WP_GOOGLE_API_KEY')" --raw --quiet
-   local removed
    removed=$(_stage_remove_plugins delete)
    wp @stage rewrite flush --quiet
    ssh "$alias" "cd ~/www/wp-content && find . -type d -exec chmod 755 {} + && find . -type f -exec chmod 644 {} +"
    _stage_ok "Debugging off, hidden from search engines, permissions fixed"
    _stage_ok "Plugins removed: ${removed:-none of $STAGING_PLUGINS_DELETE were installed}"
+}
+
+# Copies the whole local site to its @stage site (stageup, pushstage --all): database, code, plugins
+# and uploads, then the staging settings. Run from the site root.
+# Arguments: site folder name, SSH alias, staging host name, then the first step number (stageup
+# shows steps 3 to 6 of 6; pushstage shows 1 to 4 of 4).
+_stage_copy() {
+   local site=$1 alias=$2 host=$3 n=${4:-1}
+   local total=$(( n + 3 ))
+   _stage_build || return 1
+   _stage_step $n $total "Database" "email blocked first, then the copy and the scrub"
+   _stage_push_db "$site" "$alias" "$host" || return 1
+   _stage_step $(( n + 1 )) $total "Code" "themes and mu-plugins"
+   _stage_push_code "$alias" || return 1
+   _stage_ok "Themes and mu-plugins copied"
+   _stage_step $(( n + 2 )) $total "Files" "plugins, uploads and any other themes"
+   _stage_push_files "$alias" || return 1
+   _stage_step $(( n + 3 )) $total "Staging settings"
+   _stage_settings "$alias"
+}
+
+# Prints the branch and latest commit of the site's code, noting uncommitted changes.
+# Run from the site root.
+_stage_git_state() {
+   local branch commit repo=wp-content
+   local -a theme_repos=(wp-content/themes/*/.git(N:h))
+   git -C wp-content rev-parse --git-dir >/dev/null 2>&1 || repo=${theme_repos[1]:-wp-content}
+   branch=$(git -C "$repo" branch --show-current 2>/dev/null) || { print -r -- "not a git repository"; return 0; }
+   commit=$(git -C "$repo" log -1 --format='%h %s' 2>/dev/null)
+   print -rn -- "$branch at $commit"
+   [[ -n $(git -C "$repo" status --porcelain 2>/dev/null) ]] && print -rn -- ", plus uncommitted changes"
+   print
+}
+
+# Sends local changes to the site's staging copy at <site>.dmctest.com.au (made by stageup).
+#
+# Usage, from ~/Sites/<site> or anywhere inside it:
+#   pushstage              # Builds the theme, then copies themes and mu-plugins. Never touches the database
+#   pushstage --db         # Also replaces staging's database with the local one (asks first)
+#   pushstage --all        # Database, code, plugins and uploads: everything stageup copies (asks first).
+#                          # Also finishes a stageup that stopped after creating the account
+#   pushstage --dry-run    # Shows what would change and sends nothing; add --db or --all to preview those too
+#
+# Ends in the folder it started in.
+pushstage() {
+   local db=0 all=0 dry_run=0
+   local usage="Usage: pushstage [--db | --all] [--dry-run]"
+   while (( $# )); do
+       case $1 in
+           --db) db=1 ;;
+           --all) all=1; db=1 ;;
+           --dry-run) dry_run=1 ;;
+           -h|--help) print -r -- "$usage"; return 0 ;;
+           *) _stage_error "Unknown option: $1" "$usage"; return 1 ;;
+       esac
+       shift
+   done
+
+   local here=$PWD site
+   site=$(_stage_site_root) || return 1
+   cd ~/Sites/"$site" || return 1
+   {
+       load_dotfiles_config 2>/dev/null || true
+       local alias="${site}-s" host="${site}.${STAGING_DOMAIN:-dmctest.com.au}"
+       local what="Code (themes and mu-plugins)" tag=""
+       (( db )) && what="Code and database"
+       (( all )) && what="Database, code, plugins and uploads"
+       (( dry_run )) && tag="DRY RUN"
+
+       _stage_banner "pushstage" "$site  ->  https://$host" "$tag"
+       if [[ $(ssh -G "$alias" 2>/dev/null | awk '$1 == "hostname" { print $2 }') == "$alias" ]]; then
+           _stage_error "'$alias' is not in ~/.ssh/config, so $site has no staging site." "Make one with: stageup"
+           return 1
+       fi
+       _stage_check_wpcli_alias "$alias" || return 1
+       _stage_table "d:Sending"$'\t'"$what" "d:From"$'\t'"$(_stage_git_state)"
+
+       if (( dry_run )); then
+           _stage_heading "Code files that would change" "the build runs first, so built files may differ"
+           _stage_push_code "$alias" -n || return 1
+           if (( db )); then
+               _stage_heading "Database" "replaced; the old one kept in ~/backup.sql on staging"
+               _stage_scrub_preview
+           fi
+           (( all )) && _stage_note "Plugins and uploads would be copied too (form uploads, customer downloads and WooCommerce logs left out)."
+           _stage_done_dry "Nothing was sent."
+           return 0
+       fi
+
+       if (( db )); then
+           _stage_confirm "Replace the database on https://$host? Anything changed on staging is lost." || { _stage_note "Stopped. Nothing was sent."; return 1; }
+       fi
+       _stage_write_wpcli_alias "$alias" >/dev/null
+
+       if (( all )); then
+           _stage_copy "$site" "$alias" "$host" || return 1
+       else
+           _stage_build || return 1
+           if (( db )); then
+               _stage_push_db "$site" "$alias" "$host" || return 1
+           fi
+           _stage_push_code "$alias" || return 1
+           _stage_ok "Themes and mu-plugins copied"
+           (( db )) && _stage_settings "$alias"
+       fi
+       wp @stage cache flush --quiet 2>/dev/null
+       _stage_ok "Staging updated: https://$host"
+   } always {
+       cd "$here"
+   }
 }
 
 # Deploys the current theme to a specified remote server, either staging or production.

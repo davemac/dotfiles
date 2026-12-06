@@ -33,7 +33,7 @@ Remote servers use short SSH aliases (e.g. `aquacorp-l`, `toshiba-l`, `pelican-l
 
 ## Staging Sites
 
-`stageup`, `stagedown` (deployment.sh) and `pushstage` (wp-db.sh) manage client preview sites on Keith at `<site>.dmctest.com.au`. The README's "Staging sites" section lists what each does and how staging is protected.
+`stageup`, `pushstage` and `stagedown` (deployment.sh) manage client preview sites on Keith at `<site>.dmctest.com.au`. The README's "Staging sites" section lists what each does and how staging is protected.
 
 | Piece | Where |
 |---|---|
@@ -41,6 +41,7 @@ Remote servers use short SSH aliases (e.g. `aquacorp-l`, `toshiba-l`, `pelican-l
 | Email blocker | `wp/dmc-staging-no-mail.php`, copied into staging's mu-plugins by `_stage_block_mail` |
 | Personal data scrub | `wp/staging-scrub.php`, piped to `wp @stage eval-file -` by `_stage_scrub` (modes: `dry`, `counts`, `run`) |
 | Account deletion | `_stage_keith_account`, run as root over the `keith` alias (DirectAdmin `CMD_API_SELECT_USERS`) |
+| Copy steps | `_stage_push_db`, `_stage_push_code`, `_stage_push_files` and `_stage_settings`, shared by `stageup` (all four through `_stage_copy`) and `pushstage` (code by default) |
 | Output | `_stage_*` helpers: banner, numbered steps, `_stage_table` box tables |
 
 Gotchas:
